@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>답안 입력</title>
+<meta name="claude:search" content="모의고사 답안 입력 화면. 학생이 학번과 이름을 적고 OMR처럼 문항별 번호를 눌러 답안을 입력한 뒤 제출한다. 모든 문항을 입력해야 제출되고 학번당 한 번만 제출된다.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="omr-body">
+<div id="app" class="form-wrap"><div class="empty">불러오는 중…</div></div>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+(async function () {
+  const { Store, esc, normNo, CIRCLE, examTitle, ask, alertBox } = OMR;
+  const app = document.getElementById("app");
+  const k = new URLSearchParams(location.search).get("k");
+  const company = esc(window.COMPANY_NAME || "");
+
+  const head = (title, msg) => `<div class="form-head"><div class="band"></div><div class="inner"><h1>${esc(title)}</h1><p>${esc(msg)}</p></div></div><div class="foot">${company}</div>`;
+
+  if (!k) { app.innerHTML = head("답안 입력", "링크가 올바르지 않습니다. 선생님께 받은 QR코드나 링크로 다시 접속해주세요."); return; }
+
+  let link = null, exam = null;
+  try {
+    await Store.init(false);
+    link = await Store.getLink(k);
+    if (link) exam = await Store.getExam(link.examId);
+  } catch (e) { console.error(e); }
+  if (!link || !exam) { app.innerHTML = head("시험을 찾을 수 없습니다", "링크를 다시 확인해주세요."); return; }
+
+  const title = examTitle(link, exam);
+  document.title = title + " 답안 입력";
+  if (!link.active) { app.innerHTML = head(title, "답안 입력이 마감되었습니다."); return; }
+
+  const N = exam.qcount, C = exam.nChoices || 5;
+  const DRAFT = "omr_draft_" + k, DONE = "omr_done_" + k;
+  const lsGet = (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; } };
+  const lsSet = (key, v) => { try { v == null ? localStorage.removeItem(key) : localStorage.setItem(key, JSON.stringify(v)); } catch (e) {} };
+
+  let answers = new Array(N).fill(0);
+  let info = { no: "", name: "" };
+
+  // 완료 화면
+  function showDone(d, fromDevice) {
+    app.innerHTML = `
+      <div class="form-head"><div class="band"></div><div class="inner done">
+        <div class="check">✓</div>
+        <h1>${fromDevice ? "이미 제출했습니다" : "제출이 완료되었습니다"}</h1>
+        <p>${esc(title)}</p>
+        <div class="done-who">${esc(d.no)} · ${esc(d.name)}</div>
+        <p class="muted small" style="margin-top:14px">제출한 답안은 수정할 수 없습니다.<br>수고하셨습니다!</p>
+        <p style="margin-top:22px"><button class="btn small" id="another">다른 학생 답안 입력하기</button></p>
+      </div></div>
+      <div class="foot">${company}</div>`;
+    document.getElementById("another").onclick = () => { lsSet(DONE, null); answers = new Array(N).fill(0); info = { no: "", name: "" }; renderForm(); window.scrollTo(0, 0); };
+  }
+
+  const done = lsGet(DONE);
+  if (done && done.no) { showDone(done, true); return; }
+
+  const draft = lsGet(DRAFT);
+  if (draft && Array.isArray(draft.answers) && draft.answers.length === N) { answers = draft.answers.map((x) => +x || 0); info = { no: draft.no || "", name: draft.name || "" }; }
+  const saveDraft = () => lsSet(DRAFT, { answers, no: info.no, name: info.name });
+
+  // 문항 → 영역 구간
+  function sections() {
+    const areas = (exam.areas || []).filter((a) => a.from >= 1 && a.to >= a.from).sort((a, b) => a.from - b.from);
+    if (!areas.length) return [{ name: "", from: 1, to: N }];
+    const out = []; let cur = 1;
+    for (const a of areas) {
+      if (a.from > cur) out.push({ name: "", from: cur, to: a.from - 1 });
+      const to = Math.min(a.to, N);
+      if (a.from <= N) out.push({ name: a.name, from: a.from, to });
+      cur = to + 1;
+    }
+    if (cur <= N) out.push({ name: "", from: cur, to: N });
+    return out;
+  }
+
+  function rowHtml(q) {
+    const v = answers[q - 1];
+    let b = "";
+    for (let c = 1; c <= C; c++) b += `<button type="button" class="bub${v === c ? " on" : ""}" data-q="${q}" data-v="${c}" aria-label="${q}번 ${c}번">${c}</button>`;
+    return `<div class="orow${v ? " filled" : ""}" id="r${q}"><span class="qn">${q}</span><div class="bubs">${b}</div></div>`;
+  }
+
+  function renderForm() {
+    const secs = sections();
+    app.innerHTML = `
+      <div class="form-head"><div class="band"></div><div class="inner">
+        <span class="pill">${N}문항 · ${C}지선다</span>
+        <h1>${esc(title)}<br><span class="h1-sub">답안 입력</span></h1>
+        <p>${link.date ? `응시일 ${esc(link.date)}\n` : ""}모든 문항에 답을 입력해야 제출할 수 있습니다.\n학번당 한 번만 제출할 수 있고, 제출 후에는 수정할 수 없습니다.</p>
+        <div class="req-note">* 표시는 필수 항목입니다.</div>
+      </div></div>
+
+      <div class="q" id="qInfo">
+        <div class="ql">응시자 정보<span class="req">*</span></div>
+        <div class="qh">${link.school ? esc(link.school) : ""}</div>
+        <div class="id-grid">
+          <label class="field"><span>학번</span><input type="text" id="no" inputmode="numeric" autocomplete="off" placeholder="예: 20101" value="${esc(info.no)}"></label>
+          <label class="field"><span>이름</span><input type="text" id="nm" autocomplete="off" placeholder="이름" value="${esc(info.name)}"></label>
+        </div>
+        <div class="qe" id="infoErr">학번과 이름을 모두 입력해주세요.</div>
+      </div>
+
+      <div class="q omr-card">
+        <div class="ql">답안 입력<span class="req">*</span></div>
+        <div class="qh">문항 번호 옆의 답을 눌러 선택하세요. 다시 누르면 바꿀 수 있습니다.</div>
+        ${secs.map((s) => `
+          ${s.name ? `<div class="sec-h"><b>${esc(s.name)}</b><span>${s.from}~${s.to}번</span></div>` : ""}
+          <div class="ogrid">${Array.from({ length: s.to - s.from + 1 }, (_, i) => rowHtml(s.from + i)).join("")}</div>`).join("")}
+        <div class="qe" id="omrErr"></div>
+      </div>
+
+      <div class="foot">${company}</div>
+      <div class="sbar"><div class="sbar-in">
+        <div class="prog"><div class="prog-t"><b id="cnt">0</b> / ${N} 입력</div><div class="bar"><i id="pbar"></i></div></div>
+        <button type="button" class="btn primary" id="go">제출</button>
+      </div></div>`;
+
+    const $no = document.getElementById("no"), $nm = document.getElementById("nm");
+    $no.oninput = () => { info.no = $no.value; saveDraft(); document.getElementById("qInfo").classList.remove("err"); };
+    $nm.oninput = () => { info.name = $nm.value; saveDraft(); document.getElementById("qInfo").classList.remove("err"); };
+
+    app.querySelector(".omr-card").addEventListener("click", (e) => {
+      const b = e.target.closest(".bub"); if (!b) return;
+      const q = +b.dataset.q, v = +b.dataset.v;
+      answers[q - 1] = v;
+      const row = document.getElementById("r" + q);
+      row.querySelectorAll(".bub").forEach((x) => x.classList.toggle("on", +x.dataset.v === v));
+      row.classList.add("filled"); row.classList.remove("miss");
+      saveDraft(); updateProg();
+    });
+    document.getElementById("go").onclick = submit;
+    updateProg();
+  }
+
+  function updateProg() {
+    const c = answers.filter((x) => x > 0).length;
+    document.getElementById("cnt").textContent = c;
+    document.getElementById("pbar").style.width = (c / N * 100) + "%";
+    if (c === N) document.getElementById("omrErr").style.display = "none";
+  }
+
+  async function submit() {
+    const no = normNo(info.no), name = String(info.name || "").trim();
+    const miss = [];
+    answers.forEach((v, i) => { if (!v) miss.push(i + 1); });
+    let first = null;
+
+    const infoBad = !no || !name;
+    document.getElementById("infoErr").textContent = "학번과 이름을 모두 입력해주세요.";
+    document.getElementById("qInfo").classList.toggle("err", infoBad);
+    if (infoBad) first = document.getElementById("qInfo");
+
+    const err = document.getElementById("omrErr");
+    document.querySelectorAll(".orow.miss").forEach((r) => r.classList.remove("miss"));
+    if (miss.length) {
+      miss.forEach((q) => document.getElementById("r" + q).classList.add("miss"));
+      err.textContent = `입력하지 않은 문항이 ${miss.length}개 있습니다: ${miss.length > 15 ? miss.slice(0, 15).join(", ") + " …" : miss.join(", ")}번`;
+      err.style.display = "block";
+      if (!first) first = document.getElementById("r" + miss[0]);
+    }
+    if (first) {
+      first.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (infoBad) alertBox("학번과 이름을 입력해주세요.");
+      else alertBox(`아직 입력하지 않은 문항이 ${miss.length}개 있습니다.\n${miss.length > 15 ? miss.slice(0, 15).join(", ") + " …" : miss.join(", ")}번`, "모든 문항을 입력해주세요");
+      return;
+    }
+
+    // 확인 창: 입력한 답 한눈에 보기
+    const sum = `<div class="ans-sum">${answers.map((v, i) => `<span><em>${i + 1}</em>${CIRCLE[v]}</span>`).join("")}</div>`;
+    const ok = await ask(`학번 ${no} · ${name}\n\n이대로 제출할까요? 제출 후에는 수정할 수 없습니다.`, "제출하기", false, sum);
+    if (!ok) return;
+
+    const btn = document.getElementById("go");
+    btn.disabled = true; btn.textContent = "제출 중…";
+    try {
+      // 제출 직전 마감 여부 다시 확인
+      const fresh = await Store.getLink(k);
+      if (!fresh || !fresh.active) { await alertBox("답안 입력이 마감되었습니다. 선생님께 문의해주세요."); btn.disabled = false; btn.textContent = "제출"; return; }
+      await Store.submit(link, no, name, answers);
+      lsSet(DRAFT, null);
+      lsSet(DONE, { no, name });
+      showDone({ no, name }, false);
+      window.scrollTo(0, 0);
+    } catch (e) {
+      console.error(e);
+      btn.disabled = false; btn.textContent = "제출";
+      if (e && e.code === "permission-denied") {
+        alertBox(`학번 ${no}(으)로 이미 제출된 답안이 있습니다.\n학번을 잘못 입력했다면 고쳐서 다시 제출하고, 다시 제출해야 한다면 선생님께 말씀해주세요.`, "이미 제출된 학번입니다");
+        document.getElementById("infoErr").textContent = "이미 제출된 학번입니다. 학번을 다시 확인해주세요.";
+        document.getElementById("qInfo").classList.add("err");
+        document.getElementById("qInfo").scrollIntoView({ behavior: "smooth", block: "center" });
+      } else {
+        alertBox("제출 중 오류가 발생했습니다. 인터넷 연결을 확인하고 다시 눌러주세요.\n(" + (e.message || e) + ")");
+      }
+    }
+  }
+
+  renderForm();
+})();
+</script>
+</body>
+</html>

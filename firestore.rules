@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 관리자 = Firebase 콘솔 Authentication 에 추가된 계정으로 로그인한 사람
+    function isStaff() {
+      return request.auth != null;
+    }
+
+    // 설문: 누구나 읽기(응답 화면), 로그인한 직원만 쓰기
+    match /surveys/{id} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    // 양식: 로그인한 직원만
+    match /templates/{id} {
+      allow read, write: if isStaff();
+    }
+
+    // 응답: 열려 있는 설문에만 제출 가능, 조회/삭제는 로그인한 직원만
+    match /responses/{id} {
+      allow create: if request.resource.data.surveyId is string
+        && exists(/databases/$(database)/documents/surveys/$(request.resource.data.surveyId))
+        && get(/databases/$(database)/documents/surveys/$(request.resource.data.surveyId)).data.active == true;
+      allow read, update, delete: if isStaff();
+    }
+
+    // ================= 답안 입력 (Gritmindlab-Dev/omr) =================
+    // 모의고사 정보·학교 링크: 누구나 읽기(학생 화면), 로그인한 직원만 쓰기
+    match /omrExams/{id} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+    match /omrLinks/{id} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+    // 정답: 로그인한 직원만
+    match /omrKeys/{id} {
+      allow read, write: if isStaff();
+    }
+    // 제출 답안: 문서 ID = 링크ID__학번 → 같은 학번은 한 번만 만들 수 있음 (덮어쓰기 = 수정 → 학생은 불가)
+    //  · 열려 있는 링크에만, 문항 수만큼 1~5 답이 모두 있어야 제출됨
+    match /omrSubs/{id} {
+      allow create: if validSub(id);
+      allow read, update, delete: if isStaff();
+    }
+    function validSub(id) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['linkId', 'examId', 'school', 'studentNo', 'name', 'answers', 'createdAt'])
+        && d.linkId is string && d.studentNo is string && d.name is string
+        && d.studentNo.size() > 0 && d.studentNo.size() <= 20
+        && d.name.size() > 0 && d.name.size() <= 30
+        && id == d.linkId + '__' + d.studentNo
+        && exists(/databases/$(database)/documents/omrLinks/$(d.linkId))
+        && get(/databases/$(database)/documents/omrLinks/$(d.linkId)).data.active == true
+        && get(/databases/$(database)/documents/omrLinks/$(d.linkId)).data.examId == d.examId
+        && d.answers is list
+        && d.answers.size() == get(/databases/$(database)/documents/omrExams/$(d.examId)).data.qcount
+        && d.answers.hasOnly([1, 2, 3, 4, 5]);
+    }
+
+    // 그 외 컬렉션은 모두 차단
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

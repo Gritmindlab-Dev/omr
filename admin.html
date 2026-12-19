@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>답안 입력 관리자</title>
+<meta name="claude:search" content="모의고사 답안 입력 관리자 화면. 모의고사별 문항 수와 정답을 미리 입력하고, 학교별 응시 링크와 QR코드를 만들며, 학생 제출 답안을 실시간으로 채점해 순위, 영역별 점수, 문항별 정답률을 보고 엑셀로 내려받는다.">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+<body>
+<div class="adm-top"><div class="inner">
+  <div class="logo">GRIT<b>·</b>답안 입력</div>
+  <nav class="tabs" id="tabs">
+    <button data-v="exams">모의고사</button>
+    <button data-v="links">학교별 링크·QR</button>
+    <button data-v="results">채점 결과</button>
+  </nav>
+  <div class="who" id="who"></div>
+</div></div>
+<main class="adm-main" id="main"><div class="empty">불러오는 중…</div></main>
+<div id="modal"></div>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+const { Store, esc, clone, CIRCLE, keySet, keyLabel, parseKeyText, keyToText, grade, maxScore, areaOf, toast, ask, alertBox, examTitle, normNo } = OMR;
+const $ = (s, r = document) => r.querySelector(s);
+const main = $("#main");
+
+let user = null, view = "exams";
+let exams = [], links = [];
+let editing = null, editKey = [];
+let resSel = "";            // "l:링크ID" 또는 "e:모의고사ID"
+let resSubs = [], resUnsub = null, resKey = [], resExam = null;
+
+// ---------------- 유틸 ----------------
+function linkUrl(id) {
+  const u = new URL("index.html", location.href);
+  u.search = ""; u.hash = "";
+  u.searchParams.set("k", id);
+  return u.toString();
+}
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) { const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select(); try { document.execCommand("copy"); } catch (_) {} t.remove(); }
+  toast("복사했습니다");
+}
+const pad2 = (n) => String(n).padStart(2, "0");
+const fmtTime = (ms) => { if (!ms) return ""; const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
+const fmtFull = (ms) => { if (!ms) return ""; const d = new Date(ms); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
+const examById = (id) => exams.find((e) => e.id === id);
+const r1 = (x) => Math.round(x * 10) / 10;
+function closeModal() { $("#modal").innerHTML = ""; }
+function openModal(html, width = 560) {
+  $("#modal").innerHTML = `<div class="modal-bg"><div class="modal" style="width:min(${width}px,100%)">${html}</div></div>`;
+  const bg = $("#modal .modal-bg");
+  bg.onclick = (e) => { if (e.target === bg) closeModal(); };
+  return $("#modal .modal");
+}
+
+// ---------------- QR ----------------
+function qrImage(text, size, caption) {
+  const tmp = document.createElement("div");
+  new QRCode(tmp, { text, width: size, height: size, colorDark: "#000000", colorLight: "#ffffff", correctLevel: QRCode.CorrectLevel.M });
+  const c = tmp.querySelector("canvas");
+  const pad = Math.round(size * 0.08), capH = caption ? Math.round(size * 0.16) : 0;
+  const out = document.createElement("canvas");
+  out.width = size + pad * 2; out.height = size + pad * 2 + capH;
+  const ctx = out.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, out.width, out.height);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(c, pad, pad, size, size);
+  if (caption) {
+    let fs = Math.round(size * 0.065);
+    ctx.fillStyle = "#1d2326"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    do { ctx.font = `700 ${fs}px Pretendard, "Malgun Gothic", sans-serif`; fs--; } while (ctx.measureText(caption).width > out.width - pad * 2 && fs > 8);
+    ctx.fillText(caption, out.width / 2, size + pad + capH * 0.5);
+  }
+  return out;
+}
+function downloadCanvas(canvas, name) {
+  const a = document.createElement("a");
+  a.href = canvas.toDataURL("image/png");
+  a.download = name.replace(/[^\w가-힣 .-]/g, "").trim() + ".png";
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+// ---------------- 라우팅 ----------------
+$("#tabs").onclick = (e) => { const v = e.target.dataset.v; if (v) go(v); };
+function go(v) {
+  if (v !== "results" && resUnsub) { resUnsub(); resUnsub = null; }
+  view = v;
+  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.v === (v === "examEdit" ? "exams" : v)));
+  render();
+  window.scrollTo(0, 0);
+}
+async function reload() { [exams, links] = await Promise.all([Store.listExams(), Store.listLinks()]); }
+function render() { ({ exams: viewExams, examEdit: viewExamEdit, links: viewLinks, results: viewResults })[view](); }
+
+// ---------------- 로그인 ----------------
+Store.init(true).then(() => Store.onAuth(async (u) => {
+  user = u;
+  if (!u) {
+    $("#who").textContent = "";
+    $("#tabs").style.visibility = "hidden";
+    main.innerHTML = `
+      <div class="login card">
+        <h2 style="margin-bottom:6px">관리자 로그인</h2>
+        <p class="muted small" style="margin:0 0 18px">만족도조사 관리자와 같은 계정으로 로그인합니다.</p>
+        <form id="lf">
+          <label class="field" style="text-align:left"><span>이메일</span><input type="email" id="le" autocomplete="username"></label>
+          <label class="field" style="text-align:left"><span>비밀번호</span><input type="password" id="lp" autocomplete="current-password"></label>
+          <button class="btn primary" style="width:100%">로그인</button>
+          <p class="small" id="lerr" style="color:var(--danger);min-height:20px;margin:10px 0 0"></p>
+        </form>
+      </div>`;
+    $("#lf").onsubmit = async (e) => {
+      e.preventDefault();
+      try { await Store.signIn($("#le").value.trim(), $("#lp").value); }
+      catch (err) { $("#lerr").textContent = "로그인에 실패했습니다. 이메일과 비밀번호를 확인해주세요."; }
+    };
+    return;
+  }
+  $("#tabs").style.visibility = "";
+  $("#who").innerHTML = `${esc(u.email)} · <a href="#" id="lo">로그아웃</a>`;
+  $("#lo").onclick = (e) => { e.preventDefault(); Store.signOut(); };
+  main.innerHTML = `<div class="empty">불러오는 중…</div>`;
+  try { await reload(); } catch (e) { main.innerHTML = `<div class="empty">데이터를 불러오지 못했습니다.<br><span class="small">${esc(e.message)}</span></div>`; return; }
+  const p = new URLSearchParams(location.search);
+  if (p.get("r")) { resSel = "l:" + p.get("r"); go("results"); } else go("exams");
+}));
+
+// ============================================================
+//  모의고사 목록
+// ============================================================
+function viewExams() {
+  main.innerHTML = `
+    <div class="page-title"><h1>모의고사</h1><button class="btn primary" id="new">+ 새 모의고사</button></div>
+    <p class="muted small" style="margin:-8px 0 16px">모의고사마다 문항 수와 정답을 미리 입력해 두고, <b>학교별 링크·QR</b>에서 학교마다 응시 링크를 만듭니다. 같은 모의고사를 여러 학교에 쓸 수 있습니다.</p>
+    <div class="s-list">${exams.length ? exams.map((e) => {
+      const ls = links.filter((l) => l.examId === e.id);
+      return `
+      <div class="s-item">
+        <div class="grow">
+          <span class="pill">${e.qcount}문항 · ${e.nChoices}지선다</span>
+          ${e.keyDone ? "" : '<span class="pill off" style="background:#fdeeec;color:#c8453b">정답 미입력</span>'}
+          <div class="t">${esc(e.title)}</div>
+          <div class="meta">${(e.areas || []).length ? (e.areas || []).map((a) => `${esc(a.name)} ${a.from}~${a.to}`).join(" · ") : "영역 구분 없음"} · ${e.scoreMode === "count" ? "문항당 1점" : "100점 환산"}</div>
+          <div class="meta">응시 학교 ${ls.length}곳${ls.length ? ": " + ls.map((l) => esc(l.school)).join(", ") : ""}</div>
+        </div>
+        <div class="acts">
+          <button class="btn small primary" data-a="link" data-id="${e.id}">학교 링크 만들기</button>
+          <button class="btn small" data-a="res" data-id="${e.id}">전체 결과</button>
+          <button class="btn small" data-a="edit" data-id="${e.id}">수정·정답</button>
+          <button class="btn small" data-a="dup" data-id="${e.id}">복제</button>
+          <button class="btn small danger" data-a="del" data-id="${e.id}">삭제</button>
+        </div>
+      </div>`; }).join("") : `<div class="card empty">아직 모의고사가 없습니다. <b>+ 새 모의고사</b>를 눌러 만들어주세요.</div>`}</div>`;
+
+  $("#new").onclick = () => { editing = { title: "", qcount: 40, nChoices: 5, scoreMode: "pct", areas: [] }; editKey = new Array(40).fill(""); go("examEdit"); };
+  main.querySelector(".s-list").onclick = async (ev) => {
+    const b = ev.target.closest("button[data-a]"); if (!b) return;
+    const e = examById(b.dataset.id);
+    const a = b.dataset.a;
+    if (a === "edit" || a === "dup") {
+      b.disabled = true;
+      const key = await Store.getKey(e.id);
+      editing = clone(e); editKey = Array.from({ length: e.qcount }, (_, i) => key[i] || "");
+      if (a === "dup") { delete editing.id; delete editing.createdAt; editing.title += " (복사본)"; }
+      go("examEdit");
+    } else if (a === "link") { linkForm({ examId: e.id, school: "", date: "", active: true }); }
+    else if (a === "res") { resSel = "e:" + e.id; go("results"); }
+    else if (a === "del") {
+      const ls = links.filter((l) => l.examId === e.id);
+      if (ls.length) return alertBox(`이 모의고사로 만든 학교 링크가 ${ls.length}개 있습니다.\n학교별 링크·QR에서 링크(와 제출 답안)를 먼저 삭제해주세요.`, "삭제할 수 없습니다");
+      if (!(await ask(`'${e.title}' 모의고사를 삭제할까요?\n정답도 함께 삭제되며 되돌릴 수 없습니다.`, "삭제", true))) return;
+      await Store.deleteExam(e.id); await reload(); render(); toast("삭제했습니다");
+    }
+  };
+}
+
+// ============================================================
+//  모의고사 만들기·수정 (정답 입력)
+// ============================================================
+function viewExamEdit() {
+  const e = editing;
+  const C = e.nChoices;
+  main.innerHTML = `
+    <div class="page-title"><h1>${e.id ? "모의고사 수정" : "새 모의고사"}</h1>
+      <button class="btn" id="cancel" style="margin-left:auto">취소</button><button class="btn primary" id="save" style="margin-left:0">저장</button></div>
+
+    <div class="card">
+      <h2>기본 정보</h2>
+      <label class="field"><span>모의고사 이름 (학생 화면에 학교명과 함께 표시)</span><input type="text" id="t" value="${esc(e.title)}" placeholder="예: NCS 실전 모의고사 3회"></label>
+      <div class="row" style="gap:18px;align-items:flex-end">
+        <label class="field" style="margin:0"><span>문항 수</span><input type="number" id="qc" min="1" max="200" value="${e.qcount}" style="width:110px"></label>
+        <div><div class="small muted" style="font-weight:600;margin-bottom:6px">선지 수</div>
+          <div class="seg" id="nc"><button data-v="4" class="${C === 4 ? "on" : ""}">4지선다</button><button data-v="5" class="${C === 5 ? "on" : ""}">5지선다</button></div></div>
+        <div><div class="small muted" style="font-weight:600;margin-bottom:6px">점수</div>
+          <div class="seg" id="sm"><button data-v="pct" class="${e.scoreMode !== "count" ? "on" : ""}">100점 환산</button><button data-v="count" class="${e.scoreMode === "count" ? "on" : ""}">문항당 1점</button></div></div>
+      </div>
+      <p class="muted small" style="margin:10px 0 0">100점 환산: 맞힌 문항 수 ÷ 문항 수 × 100 (예: 40문항이면 1문항 2.5점)</p>
+    </div>
+
+    <div class="card">
+      <h2>영역 구분 <span class="muted small" style="font-weight:500">(선택 · 학생 화면 구간 제목과 영역별 점수에 쓰임)</span></h2>
+      <table class="area-tbl"><tbody id="areas"></tbody></table>
+      <div class="row" style="margin-top:8px"><button class="btn small" id="addArea">+ 영역 추가</button>
+        <button class="btn small ghost" id="preset1">의사소통·수리·문제해결 3등분</button></div>
+    </div>
+
+    <div class="card">
+      <h2>정답 입력</h2>
+      <p class="muted small" style="margin:-6px 0 12px">아래 칸에 정답 번호를 이어서 붙여넣거나(예: <code>34125 21354</code>, 띄어쓰기는 무시), 문항별 번호를 직접 누르세요. 복수 정답은 <code>(24)</code>처럼 괄호로 묶어 입력합니다.</p>
+      <div class="row" style="flex-wrap:nowrap;align-items:flex-start">
+        <textarea id="kt" rows="2" style="min-height:56px;font-family:ui-monospace,Consolas,monospace;letter-spacing:1px" placeholder="정답 번호를 이어서 입력"></textarea>
+        <button class="btn" id="apply">적용</button>
+      </div>
+      <div class="small" id="kstat" style="margin:10px 0 6px"></div>
+      <div id="kgrid"></div>
+    </div>`;
+
+  // 영역
+  const areasEl = $("#areas");
+  function drawAreas() {
+    areasEl.innerHTML = e.areas.length ? `<tr class="small muted"><td>영역명</td><td>시작 번호</td><td>끝 번호</td><td></td></tr>` + e.areas.map((a, i) => `
+      <tr><td><input type="text" data-i="${i}" data-f="name" value="${esc(a.name)}" placeholder="예: 의사소통능력"></td>
+      <td><input type="number" class="num" data-i="${i}" data-f="from" value="${a.from}" min="1"></td>
+      <td><input type="number" class="num" data-i="${i}" data-f="to" value="${a.to}" min="1"></td>
+      <td><button class="btn small ghost danger" data-del="${i}">삭제</button></td></tr>`).join("") : `<tr><td class="muted small">영역 구분이 없습니다.</td></tr>`;
+  }
+  areasEl.oninput = (ev) => { const t = ev.target; if (t.dataset.f) { const a = e.areas[+t.dataset.i]; a[t.dataset.f] = t.dataset.f === "name" ? t.value : parseInt(t.value, 10) || 0; drawKey(); } };
+  areasEl.onclick = (ev) => { const d = ev.target.dataset.del; if (d != null) { e.areas.splice(+d, 1); drawAreas(); drawKey(); } };
+  $("#addArea").onclick = () => {
+    const last = e.areas[e.areas.length - 1];
+    const from = last ? last.to + 1 : 1;
+    e.areas.push({ name: "", from, to: e.qcount }); drawAreas(); drawKey();
+    areasEl.querySelector(`input[data-i="${e.areas.length - 1}"][data-f="name"]`)?.focus();
+  };
+  $("#preset1").onclick = () => {
+    const n = e.qcount, a = Math.ceil(n / 3), b = Math.ceil((n - a) / 2);
+    e.areas = [{ name: "의사소통능력", from: 1, to: a }, { name: "수리능력", from: a + 1, to: a + b }, { name: "문제해결능력", from: a + b + 1, to: n }];
+    drawAreas(); drawKey();
+  };
+
+  // 정답 그리드
+  function drawKey() {
+    const n = e.qcount;
+    let html = "", cur = null;
+    for (let q = 1; q <= n; q++) {
+      const ar = areaOf(e, q);
+      if (ar !== cur) { if (cur !== null) html += "</div>"; html += (ar ? `<div class="sec-h"><b>${esc(ar)}</b></div>` : (cur !== null ? `<div class="sec-h"><b>영역 없음</b></div>` : "")) + `<div class="key-grid">`; cur = ar; }
+      const set = keySet(editKey[q - 1]);
+      let b = "";
+      for (let c = 1; c <= e.nChoices; c++) b += `<button type="button" class="bub${set.includes(c) ? " on" : ""}" data-q="${q}" data-v="${c}">${c}</button>`;
+      html += `<div class="orow${set.length ? " filled" : ""}" id="k${q}"><span class="qn">${q}</span><div class="bubs">${b}</div>${set.length > 1 ? '<span class="multi-tag">복수</span>' : ""}</div>`;
+    }
+    html += "</div>";
+    $("#kgrid").innerHTML = html;
+    keyStat();
+  }
+  function keyStat() {
+    const filled = editKey.filter((k) => keySet(k).length).length;
+    const multi = editKey.map((k, i) => keySet(k).length > 1 ? i + 1 : 0).filter(Boolean);
+    $("#kstat").innerHTML = `입력 <b>${filled}</b> / ${e.qcount}` + (filled < e.qcount ? ` <span style="color:var(--danger)">· 미입력 ${e.qcount - filled}개</span>` : ` <span class="mark-o">· 모두 입력됨</span>`) + (multi.length ? ` · 복수 정답: ${multi.join(", ")}번` : "");
+    if (document.activeElement !== $("#kt")) $("#kt").value = keyToText(editKey);
+  }
+  $("#kgrid").onclick = (ev) => {
+    const b = ev.target.closest(".bub"); if (!b) return;
+    const q = +b.dataset.q, v = +b.dataset.v;
+    const set = keySet(editKey[q - 1]);
+    // 비어 있으면 선택, 같은 번호만 있으면 해제, 다른 번호가 있으면 바꾸기 (Shift/Ctrl 누르면 복수 정답에 추가)
+    let next;
+    if (ev.shiftKey || ev.ctrlKey || ev.metaKey) next = set.includes(v) ? set.filter((x) => x !== v) : [...set, v].sort();
+    else if (set.length === 1 && set[0] === v) next = [];
+    else if (set.length > 1 && set.includes(v)) next = set.filter((x) => x !== v);
+    else if (set.length > 1) next = [...set, v].sort();
+    else next = [v];
+    editKey[q - 1] = next.join(",");
+    const row = $("#k" + q);
+    row.querySelectorAll(".bub").forEach((x) => x.classList.toggle("on", next.includes(+x.dataset.v)));
+    row.classList.toggle("filled", next.length > 0);
+    row.querySelector(".multi-tag")?.remove();
+    if (next.length > 1) row.insertAdjacentHTML("beforeend", '<span class="multi-tag">복수</span>');
+    keyStat();
+  };
+  $("#kgrid").insertAdjacentHTML("afterend", `<p class="muted small" style="margin:10px 0 0">번호를 누르면 정답이 바뀌고, 같은 번호를 다시 누르면 지워집니다. 복수 정답은 Shift를 누른 채 다른 번호를 누르세요.</p>`);
+  $("#apply").onclick = () => {
+    const arr = parseKeyText($("#kt").value, e.nChoices);
+    if (!arr.length) return toast("정답 번호를 입력하세요");
+    for (let i = 0; i < e.qcount; i++) editKey[i] = arr[i] || "";
+    drawKey();
+    if (arr.length !== e.qcount) alertBox(`입력한 정답은 ${arr.length}개, 문항 수는 ${e.qcount}개입니다.\n${arr.length > e.qcount ? `${e.qcount}번 뒤의 정답은 버렸습니다.` : `${arr.length + 1}번부터는 비어 있습니다.`}`);
+    else toast("정답을 적용했습니다");
+  };
+
+  $("#t").oninput = (ev) => (e.title = ev.target.value);
+  $("#qc").onchange = (ev) => {
+    const n = Math.max(1, Math.min(200, parseInt(ev.target.value, 10) || 1));
+    ev.target.value = n; e.qcount = n;
+    editKey = Array.from({ length: n }, (_, i) => editKey[i] || "");
+    drawKey();
+  };
+  $("#nc").onclick = (ev) => {
+    const v = +ev.target.dataset.v; if (!v) return;
+    e.nChoices = v;
+    $("#nc").querySelectorAll("button").forEach((b) => b.classList.toggle("on", +b.dataset.v === v));
+    editKey = editKey.map((k) => keySet(k).filter((x) => x <= v).join(","));
+    drawKey();
+  };
+  $("#sm").onclick = (ev) => {
+    const v = ev.target.dataset.v; if (!v) return;
+    e.scoreMode = v;
+    $("#sm").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  };
+  $("#cancel").onclick = () => go("exams");
+  $("#save").onclick = async () => {
+    e.title = $("#t").value.trim();
+    if (!e.title) { $("#t").focus(); return toast("모의고사 이름을 입력하세요"); }
+    // 영역 검사
+    e.areas = e.areas.filter((a) => a.name.trim() || a.from || a.to).map((a) => ({ name: a.name.trim(), from: +a.from, to: +a.to }));
+    for (const a of e.areas) {
+      if (!a.name) return alertBox("이름이 비어 있는 영역이 있습니다.");
+      if (!(a.from >= 1 && a.to >= a.from && a.to <= e.qcount)) return alertBox(`'${a.name}' 영역의 번호 범위(${a.from}~${a.to})를 확인해주세요. 문항 수는 ${e.qcount}개입니다.`);
+    }
+    const sorted = [...e.areas].sort((x, y) => x.from - y.from);
+    for (let i = 1; i < sorted.length; i++) if (sorted[i].from <= sorted[i - 1].to) return alertBox(`'${sorted[i - 1].name}'과(와) '${sorted[i].name}' 영역의 번호가 겹칩니다.`);
+    e.areas = sorted;
+
+    const missing = editKey.map((k, i) => keySet(k).length ? 0 : i + 1).filter(Boolean);
+    e.keyDone = missing.length === 0;
+    // 이미 제출된 답안이 있으면 문항 수·선지 수는 못 바꿈
+    if (e.id) {
+      const old = examById(e.id);
+      if (old && (old.qcount !== e.qcount || old.nChoices !== e.nChoices)) {
+        const cnt = await Store.countSubs("examId", e.id);
+        if (cnt) return alertBox(`이 모의고사로 제출된 답안이 ${cnt}건 있어 문항 수·선지 수는 바꿀 수 없습니다.\n(정답과 영역은 바꿀 수 있고, 바꾸면 바로 다시 채점됩니다.)`);
+      }
+    }
+    if (missing.length && !(await ask(`정답이 입력되지 않은 문항이 ${missing.length}개 있습니다.\n(${missing.slice(0, 20).join(", ")}${missing.length > 20 ? " …" : ""}번)\n\n그래도 저장할까요? 정답이 없는 문항은 모두 오답 처리됩니다.`, "저장"))) return;
+    $("#save").disabled = true;
+    try {
+      editing.id = await Store.saveExam(e, editKey.slice(0, e.qcount));
+      await reload();
+      toast("저장했습니다");
+      go("exams");
+    } catch (err) { console.error(err); alertBox("저장하지 못했습니다.\n" + err.message); $("#save").disabled = false; }
+  };
+
+  drawAreas(); drawKey();
+}
+
+// ============================================================
+//  학교별 링크·QR
+// ============================================================
+function viewLinks() {
+  main.innerHTML = `
+    <div class="page-title"><h1>학교별 링크·QR</h1><button class="btn primary" id="new">+ 새 학교 링크</button></div>
+    <p class="muted small" style="margin:-8px 0 16px">학교(응시 회차)마다 링크를 하나씩 만듭니다. 학생은 QR로 들어와 학번·이름과 답안을 입력하고, 학번당 한 번만 제출할 수 있습니다.</p>
+    <div class="s-list" id="ll">${links.length ? links.map((l) => {
+      const e = examById(l.examId);
+      return `
+      <div class="s-item">
+        <div class="grow">
+          <span class="pill ${l.active ? "" : "off"}">${l.active ? "입력 받는 중" : "마감"}</span>
+          <div class="t">${esc(l.school)}</div>
+          <div class="meta">${e ? esc(e.title) + ` (${e.qcount}문항)` : '<span style="color:var(--danger)">삭제된 모의고사</span>'}${l.date ? " · 응시일 " + esc(l.date) : ""}</div>
+        </div>
+        <div class="acts">
+          <button class="btn small primary" data-a="qr" data-id="${l.id}">링크·QR</button>
+          <button class="btn small" data-a="res" data-id="${l.id}">채점 결과</button>
+          <button class="btn small" data-a="toggle" data-id="${l.id}">${l.active ? "마감하기" : "다시 열기"}</button>
+          <button class="btn small" data-a="edit" data-id="${l.id}">수정</button>
+          <button class="btn small danger" data-a="del" data-id="${l.id}">삭제</button>
+        </div>
+      </div>`; }).join("") : `<div class="card empty">아직 학교 링크가 없습니다.${exams.length ? "" : "<br>먼저 <b>모의고사</b> 탭에서 모의고사와 정답을 만들어주세요."}</div>`}</div>`;
+
+  $("#new").onclick = () => {
+    if (!exams.length) return alertBox("먼저 모의고사 탭에서 모의고사를 만들어주세요.");
+    linkForm({ examId: exams[0].id, school: "", date: "", active: true });
+  };
+  $("#ll").onclick = async (ev) => {
+    const b = ev.target.closest("button[data-a]"); if (!b) return;
+    const l = links.find((x) => x.id === b.dataset.id), a = b.dataset.a;
+    if (a === "qr") shareModal(l);
+    else if (a === "res") { resSel = "l:" + l.id; go("results"); }
+    else if (a === "edit") linkForm(clone(l));
+    else if (a === "toggle") {
+      l.active = !l.active; await Store.saveLink(l); await reload(); render();
+      toast(l.active ? "다시 열었습니다" : "마감했습니다. 학생들이 더 이상 제출할 수 없습니다");
+    } else if (a === "del") {
+      const cnt = await Store.countSubs("linkId", l.id);
+      if (!(await ask(`'${l.school}' 링크를 삭제할까요?${cnt ? `\n\n제출된 답안 ${cnt}건도 함께 삭제됩니다. 필요하면 채점 결과에서 엑셀을 먼저 내려받아 두세요.` : ""}\n되돌릴 수 없습니다.`, "삭제", true))) return;
+      b.disabled = true;
+      await Store.deleteSubsWhere("linkId", l.id);
+      await Store.deleteLink(l.id); await reload(); render(); toast("삭제했습니다");
+    }
+  };
+}
+
+function linkForm(l) {
+  const m = openModal(`
+    <h2>${l.id ? "학교 링크 수정" : "새 학교 링크"}</h2>
+    <p class="muted small" style="margin:0 0 16px">학생 화면 제목은 "학교명 + 모의고사 이름"으로 표시됩니다.</p>
+    <label class="field"><span>모의고사</span><select id="fe" ${l.id ? "disabled" : ""}>${exams.map((e) => `<option value="${e.id}" ${e.id === l.examId ? "selected" : ""}>${esc(e.title)} (${e.qcount}문항)${e.keyDone ? "" : " - 정답 미입력"}</option>`).join("")}</select></label>
+    ${l.id ? '<p class="muted small" style="margin:-8px 0 14px">모의고사는 바꿀 수 없습니다. 다른 모의고사라면 새 링크를 만들어주세요.</p>' : ""}
+    <label class="field"><span>학교명</span><input type="text" id="fs" value="${esc(l.school)}" placeholder="예: 수도전기공업고등학교"></label>
+    <label class="field"><span>응시일 (선택)</span><input type="date" id="fd" value="${esc(l.date)}"></label>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="fx">취소</button><button class="btn primary" id="fo">${l.id ? "저장" : "만들기"}</button></div>`, 480);
+  $("#fx", m).onclick = closeModal;
+  $("#fs", m).focus();
+  $("#fo", m).onclick = async () => {
+    l.examId = $("#fe", m).value; l.school = $("#fs", m).value.trim(); l.date = $("#fd", m).value;
+    if (!l.school) { $("#fs", m).focus(); return toast("학교명을 입력하세요"); }
+    $("#fo", m).disabled = true;
+    try {
+      l.id = await Store.saveLink(l);
+      await reload(); closeModal();
+      if (view !== "links") go("links"); else render();
+      shareModal(links.find((x) => x.id === l.id));
+    } catch (err) { console.error(err); alertBox("저장하지 못했습니다.\n" + err.message); $("#fo", m).disabled = false; }
+  };
+}
+
+function shareModal(l) {
+  const e = examById(l.examId);
+  const url = linkUrl(l.id);
+  const cap = examTitle(l, e) + " 답안 입력";
+  const m = openModal(`
+    <h2>${esc(l.school)} 링크·QR</h2>
+    <p class="muted small" style="margin:0 0 14px">${esc(e?.title || "")} · QR을 칠판 화면이나 시험지에 넣어주세요.</p>
+    <div class="link-box"><input type="text" readonly value="${esc(url)}"><button class="btn small" id="cp">복사</button><a class="btn small" href="${esc(url)}" target="_blank" rel="noopener">열기</a></div>
+    <div class="qr-box" style="margin-top:16px">
+      <div class="qr-canvas" id="qv"></div>
+      <div class="grow" style="min-width:200px">
+        <label class="field"><span>QR 아래 문구 (비우면 문구 없음)</span><input type="text" id="qc" value="${esc(cap)}"></label>
+        <div class="row"><button class="btn primary small" id="qd">QR 이미지 저장</button><button class="btn small" id="qx">닫기</button></div>
+        <p class="muted small">1024px PNG로 저장됩니다.</p>
+      </div>
+    </div>`, 620);
+  const draw = () => { const c = qrImage(url, 200, $("#qc", m).value.trim()); c.style.width = "200px"; $("#qv", m).innerHTML = ""; $("#qv", m).appendChild(c); };
+  draw();
+  $("#qc", m).oninput = draw;
+  $("#cp", m).onclick = () => copy(url);
+  $("#qd", m).onclick = () => { const t = $("#qc", m).value.trim(); downloadCanvas(qrImage(url, 1024, t), t || l.school + " QR"); };
+  $("#qx", m).onclick = closeModal;
+}
+
+// ============================================================
+//  채점 결과 (실시간)
+// ============================================================
+function selInfo() {
+  if (!resSel) return null;
+  const [t, id] = resSel.split(":");
+  if (t === "l") { const l = links.find((x) => x.id === id); if (!l) return null; return { type: "l", link: l, exam: examById(l.examId), field: "linkId", value: l.id, label: examTitle(l, examById(l.examId)) }; }
+  const e = examById(id); if (!e) return null;
+  return { type: "e", exam: e, field: "examId", value: e.id, label: e.title + " (전체 학교)" };
+}
+
+async function viewResults() {
+  if (resUnsub) { resUnsub(); resUnsub = null; }
+  if (!resSel && links.length) resSel = "l:" + links[0].id;
+  const opts = exams.map((e) => {
+    const ls = links.filter((l) => l.examId === e.id);
+    return `<optgroup label="${esc(e.title)}">${ls.map((l) => `<option value="l:${l.id}" ${resSel === "l:" + l.id ? "selected" : ""}>${esc(l.school)}${l.date ? " (" + esc(l.date) + ")" : ""}</option>`).join("")}
+      <option value="e:${e.id}" ${resSel === "e:" + e.id ? "selected" : ""}>▶ ${esc(e.title)} 전체 학교 합산</option></optgroup>`;
+  }).join("");
+  main.innerHTML = `
+    <div class="page-title"><h1>채점 결과</h1></div>
+    <div class="card" style="padding:14px 18px"><div class="row">
+      <select id="sel" style="max-width:520px" class="grow">${opts || "<option>학교 링크가 없습니다</option>"}</select>
+      <button class="btn" id="xl">엑셀 내려받기</button>
+    </div></div>
+    <div id="res"><div class="empty">불러오는 중…</div></div>`;
+  $("#sel").onchange = (ev) => { resSel = ev.target.value; viewResults(); };
+  $("#xl").onclick = exportXlsx;
+
+  const info = selInfo();
+  if (!info || !info.exam) { $("#res").innerHTML = `<div class="card empty">학교 링크를 먼저 만들어주세요.</div>`; return; }
+  resExam = info.exam;
+  resKey = await Store.getKey(resExam.id);
+  resSubs = [];
+  resUnsub = Store.watchSubs(info.field, info.value, (subs) => { resSubs = subs; drawResults(); },
+    (e) => { $("#res").innerHTML = `<div class="card empty">결과를 불러오지 못했습니다.<br><span class="small">${esc(e.message)}</span></div>`; });
+}
+
+function computeRows() {
+  const e = resExam;
+  const rows = resSubs.map((s) => ({ s, g: grade(e, resKey, s.answers || []) }));
+  rows.sort((a, b) => b.g.score - a.g.score || String(a.s.studentNo).localeCompare(String(b.s.studentNo), "ko", { numeric: true }));
+  let rank = 0, prev = null;
+  rows.forEach((r, i) => { if (r.g.score !== prev) { rank = i + 1; prev = r.g.score; } r.rank = rank; });
+  return rows;
+}
+
+function itemStats() {
+  const e = resExam, n = e.qcount, C = e.nChoices;
+  return Array.from({ length: n }, (_, i) => {
+    const cnt = new Array(C + 1).fill(0);
+    resSubs.forEach((s) => { const v = +(s.answers || [])[i] || 0; cnt[v <= C ? v : 0]++; });
+    const ks = keySet(resKey[i]);
+    const ok = resSubs.filter((s) => ks.includes(+(s.answers || [])[i])).length;
+    return { q: i + 1, area: areaOf(e, i + 1), key: resKey[i] || "", cnt, rate: resSubs.length ? r1(ok / resSubs.length * 100) : 0 };
+  });
+}
+
+function drawResults() {
+  const info = selInfo(); if (!info) return;
+  const e = resExam, rows = computeRows(), N = rows.length, max = maxScore(e);
+  const multi = info.type === "e";
+  const avg = N ? r1(rows.reduce((t, r) => t + r.g.score, 0) / N) : 0;
+  const hi = N ? Math.max(...rows.map((r) => r.g.score)) : 0, lo = N ? Math.min(...rows.map((r) => r.g.score)) : 0;
+  const areaAvg = (e.areas || []).map((a, ai) => ({ name: a.name, pct: N ? r1(rows.reduce((t, r) => t + r.g.areas[ai].pct, 0) / N) : 0 }));
+  const items = itemStats();
+  const noKey = resKey.slice(0, e.qcount).filter((k) => !keySet(k).length).length + Math.max(0, e.qcount - resKey.length);
+
+  $("#res").innerHTML = `
+    ${noKey ? `<div class="card" style="border-color:#f0c8c3;background:#fff8f7;padding:12px 18px">정답이 입력되지 않은 문항이 ${noKey}개 있어 모두 오답으로 채점됩니다. 모의고사 탭에서 정답을 입력하면 바로 다시 채점됩니다.</div>` : ""}
+    <div class="stats">
+      <div class="stat"><div class="k"><span class="live-dot"></span>제출 인원</div><div class="v">${N}<small> 명</small></div></div>
+      <div class="stat"><div class="k">평균</div><div class="v">${avg}<small> / ${max}</small></div></div>
+      <div class="stat"><div class="k">최고</div><div class="v">${hi}</div></div>
+      <div class="stat"><div class="k">최저</div><div class="v">${lo}</div></div>
+      ${areaAvg.map((a) => `<div class="stat"><div class="k">${esc(a.name)} 평균 정답률</div><div class="v">${a.pct}<small>%</small></div></div>`).join("")}
+    </div>
+
+    <div class="card">
+      <h2>학생별 점수 <span class="muted small" style="font-weight:500">· 새 제출이 들어오면 자동으로 채점됩니다</span></h2>
+      ${N ? `<div class="tbl-wrap"><table class="tbl"><thead><tr>
+        <th class="n">순위</th>${multi ? "<th>학교</th>" : ""}<th>학번</th><th>이름</th><th class="n">정답 수</th><th class="n">점수</th>
+        ${(e.areas || []).map((a) => `<th class="n">${esc(a.name)}</th>`).join("")}<th>제출 시각</th><th></th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td class="n">${r.rank}</td>${multi ? `<td>${esc(r.s.school)}</td>` : ""}<td>${esc(r.s.studentNo)}</td><td>${esc(r.s.name)}</td>
+          <td class="n">${r.g.correct} / ${e.qcount}</td><td class="n"><b>${r.g.score}</b></td>
+          ${r.g.areas.map((a) => `<td class="n">${a.correct}/${a.total}</td>`).join("")}
+          <td class="small muted">${fmtTime(r.s.createdAt)}${r.s.editedAt ? " (수정됨)" : ""}</td>
+          <td><button class="btn small" data-sub="${r.s.id}">답안 보기</button></td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="empty">아직 제출된 답안이 없습니다. 학생이 제출하면 여기에 바로 나타납니다.</div>`}
+    </div>
+
+    <div class="card">
+      <h2>문항별 정답률</h2>
+      <div class="tbl-wrap"><table class="tbl qa-tbl"><thead><tr><th class="n">문항</th>${(e.areas || []).length ? "<th>영역</th>" : ""}<th>정답</th><th>정답률</th>
+        ${Array.from({ length: e.nChoices }, (_, i) => `<th class="n">${CIRCLE[i + 1]}</th>`).join("")}</tr></thead><tbody>
+        ${items.map((it) => `<tr class="${N && it.rate < 40 ? "qa-low" : ""}"><td class="n">${it.q}</td>${(e.areas || []).length ? `<td class="small">${esc(it.area)}</td>` : ""}
+          <td>${keyLabel(it.key) || '<span class="muted">-</span>'}</td>
+          <td><div class="row" style="flex-wrap:nowrap;gap:8px"><div class="bar grow"><i style="width:${it.rate}%"></i></div><span class="small" style="width:44px;text-align:right">${it.rate}%</span></div></td>
+          ${it.cnt.slice(1).map((c, ci) => `<td class="ch ${keySet(it.key).includes(ci + 1) ? "k" : ""}">${c}</td>`).join("")}</tr>`).join("")}
+      </tbody></table></div>
+      <p class="muted small" style="margin:10px 0 0">색칠된 칸이 정답 선지입니다. 정답률 40% 미만 문항은 빨간 번호로 표시됩니다.</p>
+    </div>
+    ${info.type === "l" ? `<div class="row" style="justify-content:flex-end"><button class="btn small danger" id="wipe">이 학교 제출 답안 모두 삭제</button></div>` : ""}`;
+
+  $("#res").querySelectorAll("[data-sub]").forEach((b) => (b.onclick = () => subModal(resSubs.find((s) => s.id === b.dataset.sub))));
+  const w = $("#wipe");
+  if (w) w.onclick = async () => {
+    if (!N) return toast("삭제할 답안이 없습니다");
+    if (!(await ask(`${info.label}\n제출 답안 ${N}건을 모두 삭제할까요? 되돌릴 수 없습니다.\n(테스트 제출을 지울 때 쓰세요)`, "모두 삭제", true))) return;
+    const k = await Store.deleteSubsWhere("linkId", info.value); toast(`${k}건 삭제했습니다`);
+  };
+}
+
+function subModal(s) {
+  if (!s) return;
+  const e = resExam, g = grade(e, resKey, s.answers || []);
+  const m = openModal(`
+    <h2>${esc(s.name)} <span class="muted" style="font-size:14px;font-weight:600">${esc(s.studentNo)} · ${esc(s.school)}</span></h2>
+    <p class="small" style="margin:4px 0 14px">정답 ${g.correct} / ${e.qcount} · 점수 <b>${g.score}</b>${g.areas.length ? " · " + g.areas.map((a) => `${esc(a.name)} ${a.correct}/${a.total}`).join(" · ") : ""}<br><span class="muted">제출 ${fmtFull(s.createdAt)}${s.editedAt ? " · 수정 " + fmtFull(s.editedAt) : ""}</span></p>
+    <div class="ans-cells">${(s.answers || []).map((v, i) => `<span class="${g.marks[i] ? "" : "x"}"><em>${i + 1}</em>${CIRCLE[v] || "-"} ${g.marks[i] ? '<b class="mark-o">O</b>' : '<b class="mark-x">X</b>'}</span>`).join("")}</div>
+    <h3 style="font-size:14px;margin:18px 0 6px">답안 고치기 <span class="muted small" style="font-weight:500">(학생이 잘못 눌렀다고 확인된 경우)</span></h3>
+    <div class="row" style="flex-wrap:nowrap"><input type="text" id="ae" style="font-family:ui-monospace,Consolas,monospace;letter-spacing:1px" value="${esc((s.answers || []).join("").replace(/(.{5})/g, "$1 ").trim())}"><button class="btn small" id="as">저장</button></div>
+    <div class="row" style="justify-content:space-between;margin-top:18px">
+      <button class="btn small danger" id="ad">이 답안 삭제 (다시 제출 허용)</button><button class="btn small" id="ax">닫기</button></div>`, 640);
+  $("#ax", m).onclick = closeModal;
+  $("#as", m).onclick = async () => {
+    const digits = $("#ae", m).value.replace(/[^0-9]/g, "").split("").map(Number);
+    if (digits.length !== e.qcount || digits.some((d) => d < 1 || d > e.nChoices)) return alertBox(`1~${e.nChoices} 사이 번호 ${e.qcount}개를 입력해주세요. (지금 ${digits.length}개)`);
+    if (!(await ask("이 학생의 답안을 고칠까요?", "고치기"))) return;
+    await Store.updateSubAnswers(s.id, digits); closeModal(); toast("답안을 고쳤습니다");
+  };
+  $("#ad", m).onclick = async () => {
+    if (!(await ask(`${s.name}(${s.studentNo}) 학생의 답안을 삭제할까요?\n삭제하면 이 학번으로 다시 제출할 수 있습니다.`, "삭제", true))) return;
+    await Store.deleteSub(s.id); closeModal(); toast("삭제했습니다");
+  };
+}
+
+// ---------------- 엑셀 ----------------
+function exportXlsx() {
+  const info = selInfo();
+  if (!info || !resExam) return toast("결과를 먼저 고르세요");
+  if (!resSubs.length) return toast("제출된 답안이 없습니다");
+  const e = resExam, n = e.qcount, qs = Array.from({ length: n }, (_, i) => i + 1);
+  const byNo = [...resSubs].sort((a, b) => (a.school || "").localeCompare(b.school || "", "ko") || String(a.studentNo).localeCompare(String(b.studentNo), "ko", { numeric: true }));
+  const rows = computeRows();
+  const asNum = (v) => (/^\d+$/.test(String(v)) && String(v).length < 15 && !String(v).startsWith("0") ? +v : v);
+
+  const raw = [["학교", "학번", "이름", "제출 시각", ...qs]];
+  byNo.forEach((s) => raw.push([s.school, asNum(s.studentNo), s.name, fmtFull(s.createdAt), ...qs.map((q) => +(s.answers || [])[q - 1] || 0)]));
+
+  const sc = [["순위", "학교", "학번", "이름", "정답 수", `점수(${maxScore(e)}점 만점)`, ...(e.areas || []).map((a) => `${a.name}(${a.to - a.from + 1})`), ...qs.map((q) => `${q}번`)]];
+  rows.forEach((r) => sc.push([r.rank, r.s.school, asNum(r.s.studentNo), r.s.name, r.g.correct, r.g.score, ...r.g.areas.map((a) => a.correct), ...r.g.marks]));
+
+  const items = itemStats();
+  const qa = [["문항", "영역", "정답", "정답률(%)", ...Array.from({ length: e.nChoices }, (_, i) => `${i + 1}번 선택`)]];
+  items.forEach((it) => qa.push([it.q, it.area, keySet(it.key).join(","), it.rate, ...it.cnt.slice(1)]));
+
+  const key = [["문항", "영역", "정답"]];
+  qs.forEach((q) => key.push([q, areaOf(e, q), keySet(resKey[q - 1]).join(",")]));
+
+  const wb = XLSX.utils.book_new();
+  const add = (aoa, name, widths) => { const ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = widths; XLSX.utils.book_append_sheet(wb, ws, name); };
+  add(raw, "로우데이터", [{ wch: 20 }, { wch: 10 }, { wch: 9 }, { wch: 19 }, ...qs.map(() => ({ wch: 4 }))]);
+  add(sc, "채점결과", [{ wch: 5 }, { wch: 20 }, { wch: 10 }, { wch: 9 }, { wch: 8 }, { wch: 12 }, ...(e.areas || []).map(() => ({ wch: 12 })), ...qs.map(() => ({ wch: 5 }))]);
+  add(qa, "문항분석", [{ wch: 6 }, { wch: 14 }, { wch: 6 }, { wch: 10 }]);
+  add(key, "정답표", [{ wch: 6 }, { wch: 14 }, { wch: 6 }]);
+  const d = new Date();
+  const name = `${info.label}_답안_채점결과_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}.xlsx`.replace(/[\\/:*?"<>|()]/g, "").replace(/\s+/g, "_");
+  XLSX.writeFile(wb, name);
+}
+</script>
+</body>
+</html>
