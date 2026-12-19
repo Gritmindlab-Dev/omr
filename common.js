@@ -21,6 +21,12 @@
   };
   // 학번: 공백·하이픈 제거
   const normNo = (s) => String(s || "").replace(/[\s\-_.]/g, "").trim();
+  const normName = (s) => String(s || "").replace(/\s+/g, "").trim();
+  const pad2 = (n) => String(n).padStart(2, "0");
+  // 학년·반·번호 → 학번 형식 문자열 (2학년 3반 5번 → "20305")
+  const gcnNo = (g, c, n) => `${+g}${pad2(+c)}${pad2(+n)}`;
+  const idMode = (link) => (link && link.idMode) || "gcn";
+  const who = (sub) => (sub.grade ? `${sub.grade}-${sub.cls}-${sub.num}` : sub.studentNo);
 
   // ---------------- Firebase ----------------
   const cfg = window.FIREBASE_CONFIG || {};
@@ -94,16 +100,22 @@
       await db.collection("omrLinks").doc(id).set(data);
       return id;
     },
-    async deleteLink(id) { await db.collection("omrLinks").doc(id).delete(); },
+    async deleteLink(id) { await db.collection("omrLinks").doc(id).delete(); await db.collection("omrRosters").doc(id).delete(); },
+
+    // 명렬표 (관리자만): omrRosters/{링크ID} = { rows: [{ no, name, g, c, n }] }
+    async getRoster(linkId) { const d = await db.collection("omrRosters").doc(linkId).get(); return d.exists ? (d.data().rows || []) : []; },
+    async saveRoster(linkId, rows) { await db.collection("omrRosters").doc(linkId).set({ rows, updatedAt: Date.now() }); },
 
     // 제출 (학생): 문서 ID = 링크ID__학번 → 같은 학번은 두 번 만들 수 없음
-    async submit(link, studentNo, name, answers) {
-      const no = normNo(studentNo);
-      const id = `${link.id}__${no}`;
-      await db.collection("omrSubs").doc(id).set({
-        linkId: link.id, examId: link.examId, school: link.school || "",
-        studentNo: no, name: String(name).trim(), answers, createdAt: Date.now(),
-      });
+    // ident = { studentNo, name } 또는 { grade, cls, num, name }
+    async submit(link, ident, answers, extra) {
+      const data = { ...(extra || {}), linkId: link.id, examId: link.examId, school: link.school || "", name: String(ident.name).trim(), answers, createdAt: Date.now() };
+      if (ident.grade) {
+        data.grade = +ident.grade; data.cls = +ident.cls; data.num = +ident.num;
+        data.studentNo = gcnNo(ident.grade, ident.cls, ident.num);
+      } else data.studentNo = normNo(ident.studentNo);
+      const id = `${link.id}__${data.studentNo}`;
+      await db.collection("omrSubs").doc(id).set(data);
       return id;
     },
     // 제출 목록 실시간 구독 (관리자)
@@ -115,6 +127,18 @@
     async countSubs(field, value) {
       const snap = await db.collection("omrSubs").where(field, "==", value).get();
       return snap.size;
+    },
+    // 응시자 정보 고치기 (관리자): 학번이 바뀌면 문서를 새 ID로 옮김
+    async moveSub(sub, ident) {
+      const data = { ...sub }; delete data.id;
+      delete data.grade; delete data.cls; delete data.num;
+      data.name = String(ident.name).trim();
+      if (ident.grade) { data.grade = +ident.grade; data.cls = +ident.cls; data.num = +ident.num; data.studentNo = gcnNo(ident.grade, ident.cls, ident.num); }
+      else data.studentNo = normNo(ident.studentNo);
+      data.editedAt = Date.now();
+      const id = `${sub.linkId}__${data.studentNo}`;
+      await db.collection("omrSubs").doc(id).set(data);
+      if (id !== sub.id) await db.collection("omrSubs").doc(sub.id).delete();
     },
     async updateSubAnswers(id, answers) { await db.collection("omrSubs").doc(id).update({ answers, editedAt: Date.now() }); },
     async deleteSub(id) { await db.collection("omrSubs").doc(id).delete(); },
@@ -136,9 +160,28 @@
   const keyLabel = (k) => keySet(k).map((x) => CIRCLE[x] || x).join("");
 
   // 빠른 입력 문자열 → 정답 배열. "34125 21..." 또는 "3 4 1 2", 복수정답은 괄호 "(2,4)" 또는 "(24)"
+  const CIRC = { "①": "1", "②": "2", "③": "3", "④": "4", "⑤": "5" };
+  // 엑셀 칸 1개 → 정답 ("3", "②", "2,4", "(24)" → "2,4")
+  function cellKey(cell, nChoices) {
+    const d = [...new Set(String(cell).replace(/[①②③④⑤]/g, (x) => CIRC[x]).replace(/[^1-9]/g, "").split("").map(Number))].filter((x) => x <= nChoices).sort();
+    return d.join(",");
+  }
   function parseKeyText(text, nChoices) {
+    text = String(text || "").replace(/[①②③④⑤]/g, (x) => CIRC[x]);
+    // 엑셀에서 복사한 표(탭·줄바꿈)는 칸 단위로 읽음
+    if (/\t/.test(text) || /\n/.test(text.trim())) {
+      const lines = text.split(/\r?\n/).map((l) => l.split("\t").map((x) => x.trim())).filter((l) => l.some(Boolean));
+      // '문항 | 정답' 두 열: 첫 칸이 1, 2, 3 … 순서면 둘째 칸이 정답
+      const body = lines.filter((l) => !/문항|정답|번호/.test(l.join("")));
+      const twoCol = body.length > 1 && body.every((l, i) => l.length >= 2 && parseInt(l[0], 10) === i + 1);
+      if (twoCol) return body.map((l) => cellKey(l[1], nChoices));
+      if (body.length === 1) return body[0].filter(Boolean).map((x) => cellKey(x, nChoices));      // 가로 한 줄
+      if (body.every((l) => l.filter(Boolean).length === 1)) return body.map((l) => cellKey(l.find(Boolean), nChoices)); // 세로 한 열
+      // 여러 줄 × 여러 칸 (예: 5문항씩 끊은 표) → 왼쪽→오른쪽, 위→아래
+      return body.flatMap((l) => l.filter(Boolean).map((x) => cellKey(x, nChoices)));
+    }
     const out = [];
-    const s = String(text || "");
+    const s = text;
     let i = 0;
     while (i < s.length) {
       const c = s[i];
@@ -163,6 +206,45 @@
     const out = [];
     for (let i = 0; i < t.length; i += 5) out.push(t.slice(i, i + 5).join(""));
     return out.join(" ");
+  }
+
+  // ---------------- 명렬표 ----------------
+  // 엑셀에서 복사한 표 붙여넣기. 학년·반·번호 모드: "학년 반 번호 이름" (4열) / 학번 모드: "학번 이름" (2열)
+  // 학년·반·번호 모드에서 2열(학번 이름)로 넣으면 학번 5자리(20305)를 나눠서 읽음. 머리행은 건너뜀.
+  function parseRoster(text, mode) {
+    const rows = [], bad = [];
+    String(text || "").split(/\r?\n/).forEach((line, i) => {
+      const raw = line.trim(); if (!raw) return;
+      const cells = raw.split(/\t|,|\s+/).map((x) => x.trim()).filter(Boolean);
+      const nums = cells.filter((x) => /^\d+$/.test(x));
+      const name = cells.filter((x) => !/^\d+$/.test(x)).join("");
+      if (!nums.length && /학년|학번|이름|성명|번호/.test(raw)) return; // 머리행
+      if (!name) { bad.push(i + 1); return; }
+      if (mode === "gcn") {
+        let g, c, n;
+        if (nums.length >= 3) [g, c, n] = nums.slice(0, 3).map(Number);
+        else if (nums.length === 1 && nums[0].length >= 4) { const t = nums[0]; g = +t.slice(0, t.length - 4); c = +t.slice(-4, -2); n = +t.slice(-2); }
+        if (!(g > 0 && c > 0 && n > 0)) { bad.push(i + 1); return; }
+        rows.push({ g, c, n, name, no: gcnNo(g, c, n) });
+      } else {
+        if (!nums.length) { bad.push(i + 1); return; }
+        rows.push({ no: normNo(nums[0]), name });
+      }
+    });
+    // 같은 학번이 두 번 나오면 뒤의 것을 버림
+    const seen = new Set(), out = [], dup = [];
+    rows.forEach((r) => { if (seen.has(r.no)) dup.push(r.no); else { seen.add(r.no); out.push(r); } });
+    out.sort((a, b) => String(a.no).localeCompare(String(b.no), "ko", { numeric: true }));
+    return { rows: out, bad, dup };
+  }
+  const rosterLabel = (r) => (r.g ? `${r.g}-${r.c}-${r.n}` : r.no);
+  // 제출 답안과 명렬표 대조: "ok" | "name"(이름 다름) | "none"(명단에 없음) | ""(명렬표 없음)
+  function matchSub(sub, rosterRows) {
+    if (!rosterRows || !rosterRows.length) return { st: "" };
+    const r = rosterRows.find((x) => x.no === sub.studentNo);
+    if (!r) return { st: "none" };
+    if (normName(r.name) !== normName(sub.name)) return { st: "name", rosterName: r.name };
+    return { st: "ok" };
   }
 
   // ---------------- 채점 ----------------
@@ -227,5 +309,5 @@
 
   const examTitle = (link, exam) => [link?.school, exam?.title].filter(Boolean).join(" ");
 
-  window.OMR = { CIRCLE, esc, clone, rid, normNo, Store, keySet, keyLabel, parseKeyText, keyToText, grade, maxScore, areaOf, toast, ask, alertBox, examTitle };
+  window.OMR = { CIRCLE, esc, clone, rid, normNo, normName, gcnNo, idMode, who, parseRoster, rosterLabel, matchSub, Store, keySet, keyLabel, parseKeyText, keyToText, grade, maxScore, areaOf, toast, ask, alertBox, examTitle };
 })();

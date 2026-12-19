@@ -25,7 +25,7 @@
 <script src="config.js"></script>
 <script src="common.js"></script>
 <script>
-const { Store, esc, clone, CIRCLE, keySet, keyLabel, parseKeyText, keyToText, grade, maxScore, areaOf, toast, ask, alertBox, examTitle, normNo } = OMR;
+const { Store, esc, clone, CIRCLE, keySet, keyLabel, parseKeyText, keyToText, grade, maxScore, areaOf, toast, ask, alertBox, examTitle, normNo, gcnNo, idMode, who, parseRoster, rosterLabel, matchSub } = OMR;
 const $ = (s, r = document) => r.querySelector(s);
 const main = $("#main");
 
@@ -170,7 +170,7 @@ function viewExams() {
       editing = clone(e); editKey = Array.from({ length: e.qcount }, (_, i) => key[i] || "");
       if (a === "dup") { delete editing.id; delete editing.createdAt; editing.title += " (복사본)"; }
       go("examEdit");
-    } else if (a === "link") { linkForm({ examId: e.id, school: "", date: "", active: true }); }
+    } else if (a === "link") { linkForm({ examId: e.id, school: "", date: "", active: true, idMode: "gcn" }); }
     else if (a === "res") { resSel = "e:" + e.id; go("results"); }
     else if (a === "del") {
       const ls = links.filter((l) => l.examId === e.id);
@@ -213,10 +213,10 @@ function viewExamEdit() {
 
     <div class="card">
       <h2>정답 입력</h2>
-      <p class="muted small" style="margin:-6px 0 12px">아래 칸에 정답 번호를 이어서 붙여넣거나(예: <code>34125 21354</code>, 띄어쓰기는 무시), 문항별 번호를 직접 누르세요. 복수 정답은 <code>(24)</code>처럼 괄호로 묶어 입력합니다.</p>
+      <p class="muted small" style="margin:-6px 0 12px">아래 칸에 정답 번호를 이어서 붙여넣거나(예: <code>34125 21354</code>), 엑셀의 정답 열(또는 '문항·정답' 두 열)을 복사해 붙여넣거나 엑셀 파일을 불러오세요. 문항별 번호를 직접 눌러도 됩니다. ①②③ 표기도 읽습니다. 복수 정답은 <code>(24)</code>처럼 괄호로 묶어 입력합니다.</p>
       <div class="row" style="flex-wrap:nowrap;align-items:flex-start">
         <textarea id="kt" rows="2" style="min-height:56px;font-family:ui-monospace,Consolas,monospace;letter-spacing:1px" placeholder="정답 번호를 이어서 입력"></textarea>
-        <button class="btn" id="apply">적용</button>
+        <div style="display:grid;gap:6px"><button class="btn" id="apply">적용</button><label class="btn small">엑셀 파일<input type="file" id="kf" accept=".xlsx,.xls,.csv" hidden></label></div>
       </div>
       <div class="small" id="kstat" style="margin:10px 0 6px"></div>
       <div id="kgrid"></div>
@@ -287,6 +287,11 @@ function viewExamEdit() {
     keyStat();
   };
   $("#kgrid").insertAdjacentHTML("afterend", `<p class="muted small" style="margin:10px 0 0">번호를 누르면 정답이 바뀌고, 같은 번호를 다시 누르면 지워집니다. 복수 정답은 Shift를 누른 채 다른 번호를 누르세요.</p>`);
+  $("#kf").onchange = async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    try { $("#kt").value = await fileToText(f); $("#apply").click(); } catch (err) { alertBox("파일을 읽지 못했습니다.\n" + err.message); }
+    ev.target.value = "";
+  };
   $("#apply").onclick = () => {
     const arr = parseKeyText($("#kt").value, e.nChoices);
     if (!arr.length) return toast("정답 번호를 입력하세요");
@@ -367,6 +372,7 @@ function viewLinks() {
           <span class="pill ${l.active ? "" : "off"}">${l.active ? "입력 받는 중" : "마감"}</span>
           <div class="t">${esc(l.school)}</div>
           <div class="meta">${e ? esc(e.title) + ` (${e.qcount}문항)` : '<span style="color:var(--danger)">삭제된 모의고사</span>'}${l.date ? " · 응시일 " + esc(l.date) : ""}</div>
+          <div class="meta">${idMode(l) === "gcn" ? "학년·반·번호 입력" : "학번 입력"} · ${l.rosterCount ? `명렬표 ${l.rosterCount}명` : "명렬표 없음"}</div>
         </div>
         <div class="acts">
           <button class="btn small primary" data-a="qr" data-id="${l.id}">링크·QR</button>
@@ -379,7 +385,7 @@ function viewLinks() {
 
   $("#new").onclick = () => {
     if (!exams.length) return alertBox("먼저 모의고사 탭에서 모의고사를 만들어주세요.");
-    linkForm({ examId: exams[0].id, school: "", date: "", active: true });
+    linkForm({ examId: exams[0].id, school: "", date: "", active: true, idMode: "gcn" });
   };
   $("#ll").onclick = async (ev) => {
     const b = ev.target.closest("button[data-a]"); if (!b) return;
@@ -400,26 +406,80 @@ function viewLinks() {
   };
 }
 
-function linkForm(l) {
+function rosterText(rows) {
+  return rows.map((r) => (r.g ? [r.g, r.c, r.n, r.name] : [r.no, r.name]).join("\t")).join("\n");
+}
+// 엑셀·CSV 파일 → 탭으로 구분한 글자 (첫 번째 시트)
+async function fileToText(file) {
+  const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+  return XLSX.utils.sheet_to_csv(wb.Sheets[wb.SheetNames[0]], { FS: "\t", blankrows: false });
+}
+
+async function linkForm(l) {
+  let mode = idMode(l);
+  const rosterRows = l.id ? await Store.getRoster(l.id) : [];
+  let useRoster = rosterRows.length > 0;
   const m = openModal(`
     <h2>${l.id ? "학교 링크 수정" : "새 학교 링크"}</h2>
     <p class="muted small" style="margin:0 0 16px">학생 화면 제목은 "학교명 + 모의고사 이름"으로 표시됩니다.</p>
     <label class="field"><span>모의고사</span><select id="fe" ${l.id ? "disabled" : ""}>${exams.map((e) => `<option value="${e.id}" ${e.id === l.examId ? "selected" : ""}>${esc(e.title)} (${e.qcount}문항)${e.keyDone ? "" : " - 정답 미입력"}</option>`).join("")}</select></label>
     ${l.id ? '<p class="muted small" style="margin:-8px 0 14px">모의고사는 바꿀 수 없습니다. 다른 모의고사라면 새 링크를 만들어주세요.</p>' : ""}
-    <label class="field"><span>학교명</span><input type="text" id="fs" value="${esc(l.school)}" placeholder="예: 수도전기공업고등학교"></label>
-    <label class="field"><span>응시일 (선택)</span><input type="date" id="fd" value="${esc(l.date)}"></label>
-    <div class="row" style="justify-content:flex-end"><button class="btn" id="fx">취소</button><button class="btn primary" id="fo">${l.id ? "저장" : "만들기"}</button></div>`, 480);
+    <div class="grid2">
+      <label class="field"><span>학교명</span><input type="text" id="fs" value="${esc(l.school)}" placeholder="예: 수도전기공업고등학교"></label>
+      <label class="field"><span>응시일 (선택)</span><input type="date" id="fd" value="${esc(l.date)}"></label>
+    </div>
+    <div style="margin-bottom:14px"><div class="small muted" style="font-weight:600;margin-bottom:6px">학생이 입력할 정보</div>
+      <div class="seg" id="fm"><button data-v="gcn" class="${mode === "gcn" ? "on" : ""}">학년·반·번호 + 이름</button><button data-v="no" class="${mode === "no" ? "on" : ""}">학번 + 이름</button></div></div>
+    <div style="margin-bottom:14px"><div class="small muted" style="font-weight:600;margin-bottom:6px">명렬표</div>
+      <div class="seg" id="fu"><button data-v="1">넣기</button><button data-v="0">안 넣기</button></div>
+      <span class="small muted" id="fun" style="margin-left:8px"></span></div>
+    <div id="rbox">
+    <label class="field"><span><span id="fhint"></span></span>
+      <textarea id="fr" rows="6" style="font-family:ui-monospace,Consolas,monospace;font-size:13px" placeholder="엑셀에서 복사해 붙여넣기">${esc(rosterText(rosterRows))}</textarea></label>
+    <div class="row" style="margin:-6px 0 16px"><label class="btn small">엑셀 파일 불러오기<input type="file" id="ff" accept=".xlsx,.xls,.csv" hidden></label><span class="small" id="fst"></span></div>
+    </div>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="fx">취소</button><button class="btn primary" id="fo">${l.id ? "저장" : "만들기"}</button></div>`, 620);
+  const hint = () => ($("#fhint", m).textContent = mode === "gcn" ? "학년·반·번호·이름 4열 (학번 5자리+이름 2열도 가능)" : "학번·이름 2열");
+  let parsed = { rows: [], bad: [], dup: [] };
+  const check = () => {
+    parsed = parseRoster($("#fr", m).value, mode);
+    const t = $("#fr", m).value.trim();
+    $("#fst", m).innerHTML = !t ? '<span class="muted">엑셀에서 복사해 붙여넣거나 파일을 불러오세요.</span>'
+      : `<b>${parsed.rows.length}명</b> 인식` + (parsed.bad.length ? ` · <span style="color:var(--danger)">읽지 못한 줄: ${parsed.bad.slice(0, 10).join(", ")}${parsed.bad.length > 10 ? " …" : ""}번째</span>` : "") + (parsed.dup.length ? ` · <span style="color:#b4690e">중복 ${parsed.dup.length}명 제외</span>` : "");
+  };
+  const setUse = (v) => {
+    useRoster = v;
+    $("#fu", m).querySelectorAll("button").forEach((b) => b.classList.toggle("on", (b.dataset.v === "1") === v));
+    $("#rbox", m).style.display = v ? "" : "none";
+    $("#fun", m).textContent = v ? "제출자를 명단과 대조하고 미제출자를 보여 줍니다." : "명단 대조 없이 제출만 받습니다.";
+  };
+  $("#fu", m).onclick = (ev) => { const v = ev.target.dataset.v; if (v != null) setUse(v === "1"); };
+  setUse(useRoster);
+  hint(); check();
+  $("#fr", m).oninput = check;
+  $("#fm", m).onclick = (ev) => { const v = ev.target.dataset.v; if (!v) return; mode = v; $("#fm", m).querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === v)); hint(); check(); };
+  $("#ff", m).onchange = async (ev) => { const f = ev.target.files[0]; if (!f) return; try { $("#fr", m).value = await fileToText(f); check(); } catch (e) { alertBox("파일을 읽지 못했습니다.\n" + e.message); } ev.target.value = ""; };
   $("#fx", m).onclick = closeModal;
   $("#fs", m).focus();
   $("#fo", m).onclick = async () => {
     l.examId = $("#fe", m).value; l.school = $("#fs", m).value.trim(); l.date = $("#fd", m).value;
     if (!l.school) { $("#fs", m).focus(); return toast("학교명을 입력하세요"); }
+    if (!useRoster) parsed = { rows: [], bad: [], dup: [] };
+    else if (!parsed.rows.length) return alertBox("명렬표를 넣거나, 명렬표 '안 넣기'를 선택해주세요.");
+    if (parsed.bad.length && !(await ask(`명렬표에서 읽지 못한 줄이 ${parsed.bad.length}개 있습니다. 그 줄은 빼고 저장할까요?`, "저장"))) return;
+    if (l.id && mode !== idMode(l)) {
+      const cnt = await Store.countSubs("linkId", l.id);
+      if (cnt) return alertBox(`이미 제출된 답안이 ${cnt}건 있어 입력 방식(학년·반·번호 / 학번)은 바꿀 수 없습니다.`);
+    }
+    l.idMode = mode; l.rosterCount = parsed.rows.length;
     $("#fo", m).disabled = true;
     try {
       l.id = await Store.saveLink(l);
+      if (parsed.rows.length || rosterRows.length) await Store.saveRoster(l.id, parsed.rows);
       await reload(); closeModal();
-      if (view !== "links") go("links"); else render();
-      shareModal(links.find((x) => x.id === l.id));
+      if (view === "links") render(); else if (view === "results") viewResults(); else go("links");
+      if (view === "links") shareModal(links.find((x) => x.id === l.id));
+      else toast("저장했습니다");
     } catch (err) { console.error(err); alertBox("저장하지 못했습니다.\n" + err.message); $("#fo", m).disabled = false; }
   };
 }
@@ -451,13 +511,16 @@ function shareModal(l) {
 // ============================================================
 //  채점 결과 (실시간)
 // ============================================================
+let resRosters = {};       // 링크ID → 명렬표
+
 function selInfo() {
   if (!resSel) return null;
   const [t, id] = resSel.split(":");
-  if (t === "l") { const l = links.find((x) => x.id === id); if (!l) return null; return { type: "l", link: l, exam: examById(l.examId), field: "linkId", value: l.id, label: examTitle(l, examById(l.examId)) }; }
+  if (t === "l") { const l = links.find((x) => x.id === id); if (!l) return null; return { type: "l", link: l, links: [l], exam: examById(l.examId), field: "linkId", value: l.id, label: examTitle(l, examById(l.examId)) }; }
   const e = examById(id); if (!e) return null;
-  return { type: "e", exam: e, field: "examId", value: e.id, label: e.title + " (전체 학교)" };
+  return { type: "e", exam: e, links: links.filter((l) => l.examId === e.id), field: "examId", value: e.id, label: e.title + " (전체 학교)" };
 }
+const useGcn = (info) => info.links.length > 0 && info.links.every((l) => idMode(l) === "gcn");
 
 async function viewResults() {
   if (resUnsub) { resUnsub(); resUnsub = null; }
@@ -467,20 +530,25 @@ async function viewResults() {
     return `<optgroup label="${esc(e.title)}">${ls.map((l) => `<option value="l:${l.id}" ${resSel === "l:" + l.id ? "selected" : ""}>${esc(l.school)}${l.date ? " (" + esc(l.date) + ")" : ""}</option>`).join("")}
       <option value="e:${e.id}" ${resSel === "e:" + e.id ? "selected" : ""}>▶ ${esc(e.title)} 전체 학교 합산</option></optgroup>`;
   }).join("");
+  const info = selInfo();
   main.innerHTML = `
     <div class="page-title"><h1>채점 결과</h1></div>
     <div class="card" style="padding:14px 18px"><div class="row">
       <select id="sel" style="max-width:520px" class="grow">${opts || "<option>학교 링크가 없습니다</option>"}</select>
-      <button class="btn" id="xl">엑셀 내려받기</button>
+      ${info && info.type === "l" ? '<button class="btn" id="imp">엑셀로 답안 넣기</button><button class="btn" id="ros">명렬표</button>' : ""}
+      <button class="btn primary" id="xl">엑셀 내려받기</button>
     </div></div>
     <div id="res"><div class="empty">불러오는 중…</div></div>`;
   $("#sel").onchange = (ev) => { resSel = ev.target.value; viewResults(); };
   $("#xl").onclick = exportXlsx;
+  if ($("#imp")) $("#imp").onclick = () => importModal(info.link);
+  if ($("#ros")) $("#ros").onclick = () => linkForm(clone(info.link));
 
-  const info = selInfo();
   if (!info || !info.exam) { $("#res").innerHTML = `<div class="card empty">학교 링크를 먼저 만들어주세요.</div>`; return; }
   resExam = info.exam;
   resKey = await Store.getKey(resExam.id);
+  resRosters = {};
+  await Promise.all(info.links.map(async (l) => { resRosters[l.id] = await Store.getRoster(l.id); }));
   resSubs = [];
   resUnsub = Store.watchSubs(info.field, info.value, (subs) => { resSubs = subs; drawResults(); },
     (e) => { $("#res").innerHTML = `<div class="card empty">결과를 불러오지 못했습니다.<br><span class="small">${esc(e.message)}</span></div>`; });
@@ -488,11 +556,27 @@ async function viewResults() {
 
 function computeRows() {
   const e = resExam;
-  const rows = resSubs.map((s) => ({ s, g: grade(e, resKey, s.answers || []) }));
+  const rows = resSubs.map((s) => ({ s, g: grade(e, resKey, s.answers || []), m: matchSub(s, resRosters[s.linkId]) }));
   rows.sort((a, b) => b.g.score - a.g.score || String(a.s.studentNo).localeCompare(String(b.s.studentNo), "ko", { numeric: true }));
   let rank = 0, prev = null;
   rows.forEach((r, i) => { if (r.g.score !== prev) { rank = i + 1; prev = r.g.score; } r.rank = rank; });
   return rows;
+}
+// 명렬표 중 미제출자 (학교별)
+function missingList(info) {
+  const out = [];
+  info.links.forEach((l) => {
+    const done = new Set(resSubs.filter((s) => s.linkId === l.id).map((s) => s.studentNo));
+    (resRosters[l.id] || []).forEach((r) => { if (!done.has(r.no)) out.push({ link: l, r }); });
+  });
+  return out;
+}
+const rosterTotal = (info) => info.links.reduce((t, l) => t + (resRosters[l.id] || []).length, 0);
+function matchHtml(m) {
+  if (!m.st) return "";
+  if (m.st === "ok") return '<span class="m-ok">✓</span>';
+  if (m.st === "name") return `<span class="m-bad">이름 다름 (명단: ${esc(m.rosterName)})</span>`;
+  return '<span class="m-bad">명단에 없음</span>';
 }
 
 function itemStats() {
@@ -510,6 +594,10 @@ function drawResults() {
   const info = selInfo(); if (!info) return;
   const e = resExam, rows = computeRows(), N = rows.length, max = maxScore(e);
   const multi = info.type === "e";
+  const gcn = useGcn(info);
+  const hasRoster = rosterTotal(info) > 0;
+  const missing = missingList(info);
+  const mismatch = rows.filter((r) => r.m.st === "name" || r.m.st === "none").length;
   const avg = N ? r1(rows.reduce((t, r) => t + r.g.score, 0) / N) : 0;
   const hi = N ? Math.max(...rows.map((r) => r.g.score)) : 0, lo = N ? Math.min(...rows.map((r) => r.g.score)) : 0;
   const areaAvg = (e.areas || []).map((a, ai) => ({ name: a.name, pct: N ? r1(rows.reduce((t, r) => t + r.g.areas[ai].pct, 0) / N) : 0 }));
@@ -519,22 +607,28 @@ function drawResults() {
   $("#res").innerHTML = `
     ${noKey ? `<div class="card" style="border-color:#f0c8c3;background:#fff8f7;padding:12px 18px">정답이 입력되지 않은 문항이 ${noKey}개 있어 모두 오답으로 채점됩니다. 모의고사 탭에서 정답을 입력하면 바로 다시 채점됩니다.</div>` : ""}
     <div class="stats">
-      <div class="stat"><div class="k"><span class="live-dot"></span>제출 인원</div><div class="v">${N}<small> 명</small></div></div>
+      <div class="stat"><div class="k"><span class="live-dot"></span>제출 인원</div><div class="v">${N}<small> 명${hasRoster ? ` / 명렬표 ${rosterTotal(info)}명` : ""}</small></div></div>
       <div class="stat"><div class="k">평균</div><div class="v">${avg}<small> / ${max}</small></div></div>
       <div class="stat"><div class="k">최고</div><div class="v">${hi}</div></div>
       <div class="stat"><div class="k">최저</div><div class="v">${lo}</div></div>
       ${areaAvg.map((a) => `<div class="stat"><div class="k">${esc(a.name)} 평균 정답률</div><div class="v">${a.pct}<small>%</small></div></div>`).join("")}
     </div>
 
+    ${hasRoster ? `<div class="card">
+      <h2>명렬표 대조 <span class="muted small" style="font-weight:500">· 미제출 ${missing.length}명${mismatch ? ` · 명단과 다른 제출 ${mismatch}건` : ""}</span></h2>
+      ${missing.length ? `<div class="miss-list">${missing.map((x) => `<span>${multi ? `<em>${esc(x.link.school)}</em>` : ""}<em>${esc(rosterLabel(x.r))}</em>${esc(x.r.name)}</span>`).join("")}</div>` : '<p class="mark-o" style="margin:0">명렬표의 모든 학생이 제출했습니다.</p>'}
+      ${mismatch ? `<p class="small" style="margin:12px 0 0;color:#b4690e">명단과 다른 제출은 아래 표에서 노란 표시를 확인하세요. 학생이 잘못 입력했다면 '답안 보기'에서 학년·반·번호나 이름을 고칠 수 있습니다.</p>` : ""}
+    </div>` : ""}
+
     <div class="card">
       <h2>학생별 점수 <span class="muted small" style="font-weight:500">· 새 제출이 들어오면 자동으로 채점됩니다</span></h2>
       ${N ? `<div class="tbl-wrap"><table class="tbl"><thead><tr>
-        <th class="n">순위</th>${multi ? "<th>학교</th>" : ""}<th>학번</th><th>이름</th><th class="n">정답 수</th><th class="n">점수</th>
-        ${(e.areas || []).map((a) => `<th class="n">${esc(a.name)}</th>`).join("")}<th>제출 시각</th><th></th></tr></thead><tbody>
-        ${rows.map((r) => `<tr><td class="n">${r.rank}</td>${multi ? `<td>${esc(r.s.school)}</td>` : ""}<td>${esc(r.s.studentNo)}</td><td>${esc(r.s.name)}</td>
+        <th class="n">순위</th>${multi ? "<th>학교</th>" : ""}<th>${gcn ? "학년-반-번호" : "학번"}</th><th>이름</th>${hasRoster ? "<th>명단</th>" : ""}<th class="n">정답 수</th><th class="n">점수</th>
+        ${(e.areas || []).map((a) => `<th class="n">${esc(a.name)}</th>`).join("")}<th>제출</th><th></th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td class="n">${r.rank}</td>${multi ? `<td>${esc(r.s.school)}</td>` : ""}<td>${esc(who(r.s))}</td><td>${esc(r.s.name)}</td>${hasRoster ? `<td>${matchHtml(r.m)}</td>` : ""}
           <td class="n">${r.g.correct} / ${e.qcount}</td><td class="n"><b>${r.g.score}</b></td>
           ${r.g.areas.map((a) => `<td class="n">${a.correct}/${a.total}</td>`).join("")}
-          <td class="small muted">${fmtTime(r.s.createdAt)}${r.s.editedAt ? " (수정됨)" : ""}</td>
+          <td class="small muted">${r.s.source === "excel" ? "엑셀 입력" : fmtTime(r.s.createdAt)}${r.s.editedAt ? " (수정됨)" : ""}</td>
           <td><button class="btn small" data-sub="${r.s.id}">답안 보기</button></td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty">아직 제출된 답안이 없습니다. 학생이 제출하면 여기에 바로 나타납니다.</div>`}
     </div>
@@ -542,13 +636,13 @@ function drawResults() {
     <div class="card">
       <h2>문항별 정답률</h2>
       <div class="tbl-wrap"><table class="tbl qa-tbl"><thead><tr><th class="n">문항</th>${(e.areas || []).length ? "<th>영역</th>" : ""}<th>정답</th><th>정답률</th>
-        ${Array.from({ length: e.nChoices }, (_, i) => `<th class="n">${CIRCLE[i + 1]}</th>`).join("")}</tr></thead><tbody>
+        ${Array.from({ length: e.nChoices }, (_, i) => `<th class="n">${CIRCLE[i + 1]}</th>`).join("")}<th class="n">무응답</th></tr></thead><tbody>
         ${items.map((it) => `<tr class="${N && it.rate < 40 ? "qa-low" : ""}"><td class="n">${it.q}</td>${(e.areas || []).length ? `<td class="small">${esc(it.area)}</td>` : ""}
           <td>${keyLabel(it.key) || '<span class="muted">-</span>'}</td>
           <td><div class="row" style="flex-wrap:nowrap;gap:8px"><div class="bar grow"><i style="width:${it.rate}%"></i></div><span class="small" style="width:44px;text-align:right">${it.rate}%</span></div></td>
-          ${it.cnt.slice(1).map((c, ci) => `<td class="ch ${keySet(it.key).includes(ci + 1) ? "k" : ""}">${c}</td>`).join("")}</tr>`).join("")}
+          ${it.cnt.slice(1).map((c, ci) => `<td class="ch ${keySet(it.key).includes(ci + 1) ? "k" : ""}">${c}</td>`).join("")}<td class="ch">${it.cnt[0] || ""}</td></tr>`).join("")}
       </tbody></table></div>
-      <p class="muted small" style="margin:10px 0 0">색칠된 칸이 정답 선지입니다. 정답률 40% 미만 문항은 빨간 번호로 표시됩니다.</p>
+      <p class="muted small" style="margin:10px 0 0">색칠된 칸이 정답 선지입니다. 정답률 40% 미만 문항은 빨간 번호로 표시됩니다. 무응답은 엑셀로 넣은 답안의 빈칸·중복 마킹(0)입니다.</p>
     </div>
     ${info.type === "l" ? `<div class="row" style="justify-content:flex-end"><button class="btn small danger" id="wipe">이 학교 제출 답안 모두 삭제</button></div>` : ""}`;
 
@@ -564,54 +658,172 @@ function drawResults() {
 function subModal(s) {
   if (!s) return;
   const e = resExam, g = grade(e, resKey, s.answers || []);
+  const link = links.find((l) => l.id === s.linkId);
+  const gcn = !!s.grade || idMode(link) === "gcn";
   const m = openModal(`
-    <h2>${esc(s.name)} <span class="muted" style="font-size:14px;font-weight:600">${esc(s.studentNo)} · ${esc(s.school)}</span></h2>
-    <p class="small" style="margin:4px 0 14px">정답 ${g.correct} / ${e.qcount} · 점수 <b>${g.score}</b>${g.areas.length ? " · " + g.areas.map((a) => `${esc(a.name)} ${a.correct}/${a.total}`).join(" · ") : ""}<br><span class="muted">제출 ${fmtFull(s.createdAt)}${s.editedAt ? " · 수정 " + fmtFull(s.editedAt) : ""}</span></p>
+    <h2>${esc(s.name)} <span class="muted" style="font-size:14px;font-weight:600">${esc(who(s))} · ${esc(s.school)}</span></h2>
+    <p class="small" style="margin:4px 0 14px">정답 ${g.correct} / ${e.qcount} · 점수 <b>${g.score}</b>${g.areas.length ? " · " + g.areas.map((a) => `${esc(a.name)} ${a.correct}/${a.total}`).join(" · ") : ""}<br><span class="muted">${s.source === "excel" ? "엑셀로 입력" : "제출 " + fmtFull(s.createdAt)}${s.editedAt ? " · 수정 " + fmtFull(s.editedAt) : ""}</span></p>
     <div class="ans-cells">${(s.answers || []).map((v, i) => `<span class="${g.marks[i] ? "" : "x"}"><em>${i + 1}</em>${CIRCLE[v] || "-"} ${g.marks[i] ? '<b class="mark-o">O</b>' : '<b class="mark-x">X</b>'}</span>`).join("")}</div>
-    <h3 style="font-size:14px;margin:18px 0 6px">답안 고치기 <span class="muted small" style="font-weight:500">(학생이 잘못 눌렀다고 확인된 경우)</span></h3>
+    <h3 style="font-size:14px;margin:18px 0 6px">응시자 정보 고치기</h3>
+    <div class="row" style="flex-wrap:nowrap">${gcn
+      ? `<input type="text" id="eg" value="${esc(s.grade || "")}" placeholder="학년" style="width:70px"><input type="text" id="ec" value="${esc(s.cls || "")}" placeholder="반" style="width:70px"><input type="text" id="en" value="${esc(s.num || "")}" placeholder="번호" style="width:70px">`
+      : `<input type="text" id="eno" value="${esc(s.studentNo)}" placeholder="학번" style="width:150px">`}
+      <input type="text" id="enm" value="${esc(s.name)}" placeholder="이름"><button class="btn small" id="es">저장</button></div>
+    <h3 style="font-size:14px;margin:18px 0 6px">답안 고치기 <span class="muted small" style="font-weight:500">(0은 무응답)</span></h3>
     <div class="row" style="flex-wrap:nowrap"><input type="text" id="ae" style="font-family:ui-monospace,Consolas,monospace;letter-spacing:1px" value="${esc((s.answers || []).join("").replace(/(.{5})/g, "$1 ").trim())}"><button class="btn small" id="as">저장</button></div>
     <div class="row" style="justify-content:space-between;margin-top:18px">
       <button class="btn small danger" id="ad">이 답안 삭제 (다시 제출 허용)</button><button class="btn small" id="ax">닫기</button></div>`, 640);
   $("#ax", m).onclick = closeModal;
+  $("#es", m).onclick = async () => {
+    const name = $("#enm", m).value.trim();
+    const ident = gcn ? { grade: parseInt($("#eg", m).value, 10), cls: parseInt($("#ec", m).value, 10), num: parseInt($("#en", m).value, 10), name } : { studentNo: normNo($("#eno", m).value), name };
+    if (!name || (gcn ? !(ident.grade > 0 && ident.cls > 0 && ident.num > 0) : !ident.studentNo)) return alertBox("응시자 정보를 모두 입력해주세요.");
+    const newNo = gcn ? gcnNo(ident.grade, ident.cls, ident.num) : ident.studentNo;
+    if (newNo !== s.studentNo && resSubs.some((x) => x.linkId === s.linkId && x.studentNo === newNo)) return alertBox("그 학년·반·번호(학번)로 이미 제출된 답안이 있습니다.");
+    try { await Store.moveSub(s, ident); closeModal(); toast("응시자 정보를 고쳤습니다"); }
+    catch (err) { alertBox("저장하지 못했습니다.\n" + err.message); }
+  };
   $("#as", m).onclick = async () => {
     const digits = $("#ae", m).value.replace(/[^0-9]/g, "").split("").map(Number);
-    if (digits.length !== e.qcount || digits.some((d) => d < 1 || d > e.nChoices)) return alertBox(`1~${e.nChoices} 사이 번호 ${e.qcount}개를 입력해주세요. (지금 ${digits.length}개)`);
+    if (digits.length !== e.qcount || digits.some((d) => d < 0 || d > e.nChoices)) return alertBox(`0~${e.nChoices} 사이 번호 ${e.qcount}개를 입력해주세요. (지금 ${digits.length}개)`);
     if (!(await ask("이 학생의 답안을 고칠까요?", "고치기"))) return;
     await Store.updateSubAnswers(s.id, digits); closeModal(); toast("답안을 고쳤습니다");
   };
   $("#ad", m).onclick = async () => {
-    if (!(await ask(`${s.name}(${s.studentNo}) 학생의 답안을 삭제할까요?\n삭제하면 이 학번으로 다시 제출할 수 있습니다.`, "삭제", true))) return;
+    if (!(await ask(`${s.name}(${who(s)}) 학생의 답안을 삭제할까요?\n삭제하면 다시 제출할 수 있습니다.`, "삭제", true))) return;
     await Store.deleteSub(s.id); closeModal(); toast("삭제했습니다");
   };
 }
 
-// ---------------- 엑셀 ----------------
+// ---------------- 엑셀로 학생 답안 넣기 (종이 OMR 로우데이터 등) ----------------
+// 머리행이 있으면 '학년/반/번호/학번/이름' 열과 '1, 2, 3 … (또는 1번, 문1)' 문항 열을 찾아 읽음.
+// 머리행이 없으면 학년 반 번호 이름 답1 답2 … (학번 방식은 학번 이름 답1 …) 순서로 읽음.
+// 답이 1~선지 수가 아니면(빈칸·중복·0) 0으로 기록.
+function parseAnswerSheet(text, link, exam) {
+  const gcn = idMode(link) === "gcn", N = exam.qcount, C = exam.nChoices;
+  const lines = String(text || "").split(/\r?\n/).map((l) => l.split("\t").map((x) => x.trim()));
+  let col = null, start = 0;
+  const hi = lines.findIndex((cells) => cells.some((c) => /^(이름|성명)$/.test(c)));
+  if (hi >= 0) {
+    const h = lines[hi];
+    const f = (re) => h.findIndex((c) => re.test(c));
+    col = { g: f(/^학년$/), c: f(/^반$/), n: f(/^(번호|번)$/), no: f(/^(학번|수험번호)$/), name: f(/^(이름|성명)$/), q: [] };
+    h.forEach((c, i) => { const mm = c.match(/^(?:문항?\s*)?(\d+)\s*번?$/); if (mm && i !== col.n && i !== col.no && i !== col.g && i !== col.c) col.q[+mm[1] - 1] = i; });
+    start = hi + 1;
+  }
+  const out = [], bad = [];
+  for (let li = start; li < lines.length; li++) {
+    const cells = lines[li]; if (!cells.some(Boolean)) continue;
+    let ident, ans;
+    if (col) {
+      const name = (cells[col.name] || "").replace(/\s+/g, "");
+      if (gcn) {
+        let g = parseInt(cells[col.g], 10), c = parseInt(cells[col.c], 10), n = parseInt(cells[col.n], 10);
+        if (!(g > 0) && col.no >= 0) { const t = normNo(cells[col.no]); if (t.length >= 4) { g = +t.slice(0, -4); c = +t.slice(-4, -2); n = +t.slice(-2); } }
+        ident = { grade: g, cls: c, num: n, name };
+      } else ident = { studentNo: normNo(cells[col.no]), name };
+      ans = Array.from({ length: N }, (_, q) => (col.q[q] != null ? cells[col.q[q]] : ""));
+    } else {
+      const k = gcn ? 3 : 1;
+      ident = gcn ? { grade: parseInt(cells[0], 10), cls: parseInt(cells[1], 10), num: parseInt(cells[2], 10), name: (cells[3] || "").replace(/\s+/g, "") } : { studentNo: normNo(cells[0]), name: (cells[1] || "").replace(/\s+/g, "") };
+      ans = cells.slice(k + 1);
+      if (ans.length === 1 && ans[0].replace(/\s/g, "").length === N) ans = ans[0].replace(/\s/g, "").split("");
+    }
+    const okId = ident.name && (gcn ? ident.grade > 0 && ident.cls > 0 && ident.num > 0 : !!ident.studentNo);
+    if (!okId) { bad.push(li + 1); continue; }
+    const answers = Array.from({ length: N }, (_, q) => { const v = parseInt(String(ans[q] ?? "").replace(/[①②③④⑤]/, (x) => "①②③④⑤".indexOf(x) + 1), 10); return v >= 1 && v <= C ? v : 0; });
+    out.push({ ident, answers, no: gcn ? gcnNo(ident.grade, ident.cls, ident.num) : ident.studentNo, zeros: answers.filter((v) => !v).length });
+  }
+  const seen = new Set(), rows = [];
+  out.forEach((r) => { if (!seen.has(r.no)) { seen.add(r.no); rows.push(r); } });
+  return { rows, bad, dup: out.length - rows.length, header: !!col };
+}
+
+function importModal(link) {
+  const e = examById(link.examId);
+  const gcn = idMode(link) === "gcn";
+  const m = openModal(`
+    <h2>엑셀로 답안 넣기</h2>
+    <p class="muted small" style="margin:4px 0 14px">${esc(link.school)} · ${esc(e.title)} (${e.qcount}문항)<br>
+      종이 OMR로 본 학생 답안을 한꺼번에 넣습니다. 첫 줄에 <b>${gcn ? "학년 · 반 · 번호" : "학번"} · 이름 · 1 · 2 · 3 …</b> 머리행이 있으면 열 순서는 상관없습니다. 이 사이트에서 내려받은 '로우데이터' 시트도 그대로 넣을 수 있습니다.<br>
+      빈칸·중복 마킹(1~${e.nChoices}가 아닌 값)은 0(무응답)으로 기록됩니다.</p>
+    <div class="row" style="margin-bottom:10px"><label class="btn small primary">엑셀 파일 불러오기<input type="file" id="if" accept=".xlsx,.xls,.csv" hidden></label><span class="small muted">또는 아래에 붙여넣기</span></div>
+    <textarea id="it" rows="7" style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px;white-space:pre" placeholder="${gcn ? "학년\t반\t번호\t이름\t1\t2\t3 …" : "학번\t이름\t1\t2\t3 …"}"></textarea>
+    <div class="small" id="ist" style="margin:10px 0"></div>
+    <label class="small" style="display:flex;gap:6px;align-items:center;margin-bottom:14px"><input type="checkbox" id="iov"> 이미 제출된 학생은 엑셀 답안으로 덮어쓰기 (체크 안 하면 건너뜀)</label>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="ix">취소</button><button class="btn primary" id="io" disabled>넣기</button></div>`, 680);
+  let p = { rows: [] };
+  const check = () => {
+    p = parseAnswerSheet($("#it", m).value, link, e);
+    const exist = p.rows.filter((r) => resSubs.some((s) => s.linkId === link.id && s.studentNo === r.no)).length;
+    const zeros = p.rows.reduce((t, r) => t + r.zeros, 0);
+    $("#ist", m).innerHTML = !$("#it", m).value.trim() ? "" :
+      `<b>${p.rows.length}명</b> 인식${p.header ? " (머리행 사용)" : ""}` +
+      (exist ? ` · 이미 제출된 학생 ${exist}명` : "") + (zeros ? ` · 무응답(0) ${zeros}칸` : "") +
+      (p.dup ? ` · <span style="color:#b4690e">같은 학생 중복 ${p.dup}줄 제외</span>` : "") +
+      (p.bad.length ? ` · <span style="color:var(--danger)">읽지 못한 줄: ${p.bad.slice(0, 10).join(", ")}${p.bad.length > 10 ? " …" : ""}번째</span>` : "") +
+      (p.rows.length ? `<div class="muted" style="margin-top:6px">첫 학생: ${esc(gcn ? `${p.rows[0].ident.grade}-${p.rows[0].ident.cls}-${p.rows[0].ident.num}` : p.rows[0].no)} ${esc(p.rows[0].ident.name)} → ${p.rows[0].answers.join("")}</div>` : "");
+    $("#io", m).disabled = !p.rows.length;
+  };
+  $("#it", m).oninput = check;
+  $("#if", m).onchange = async (ev) => { const f = ev.target.files[0]; if (!f) return; try { $("#it", m).value = await fileToText(f); check(); } catch (err) { alertBox("파일을 읽지 못했습니다.\n" + err.message); } ev.target.value = ""; };
+  $("#ix", m).onclick = closeModal;
+  $("#io", m).onclick = async () => {
+    const ov = $("#iov", m).checked;
+    const todo = p.rows.filter((r) => ov || !resSubs.some((s) => s.linkId === link.id && s.studentNo === r.no));
+    if (!todo.length) return alertBox("새로 넣을 학생이 없습니다. (모두 이미 제출됨)");
+    if (!(await ask(`${todo.length}명의 답안을 넣을까요?`, "넣기"))) return;
+    $("#io", m).disabled = true;
+    let ok = 0;
+    try { for (const r of todo) { await Store.submit(link, r.ident, r.answers, { source: "excel" }); ok++; $("#io", m).textContent = `넣는 중 ${ok}/${todo.length}`; } closeModal(); toast(`${ok}명 답안을 넣었습니다`); }
+    catch (err) { console.error(err); alertBox(`${ok}명까지 넣고 오류가 났습니다.\n${err.message}`); $("#io", m).disabled = false; $("#io", m).textContent = "넣기"; }
+  };
+}
+
+// ---------------- 엑셀 내려받기 ----------------
 function exportXlsx() {
   const info = selInfo();
   if (!info || !resExam) return toast("결과를 먼저 고르세요");
-  if (!resSubs.length) return toast("제출된 답안이 없습니다");
   const e = resExam, n = e.qcount, qs = Array.from({ length: n }, (_, i) => i + 1);
-  const byNo = [...resSubs].sort((a, b) => (a.school || "").localeCompare(b.school || "", "ko") || String(a.studentNo).localeCompare(String(b.studentNo), "ko", { numeric: true }));
+  const gcn = useGcn(info);
   const rows = computeRows();
+  const missing = missingList(info);
+  if (!rows.length && !missing.length) return toast("제출된 답안이 없습니다");
   const asNum = (v) => (/^\d+$/.test(String(v)) && String(v).length < 15 && !String(v).startsWith("0") ? +v : v);
+  const idCols = gcn ? ["학년", "반", "번호"] : ["학번"];
+  const idVals = (s) => (gcn ? [s.grade || "", s.cls || "", s.num || ""] : [asNum(s.studentNo)]);
+  const rIdVals = (r) => (gcn ? [r.g, r.c, r.n] : [asNum(r.no)]);
+  const stLabel = (m) => ({ ok: "응시", name: "응시(이름 다름)", none: "응시(명단 없음)", "": "응시" }[m.st]);
+  const hasRoster = rosterTotal(info) > 0;
 
-  const raw = [["학교", "학번", "이름", "제출 시각", ...qs]];
-  byNo.forEach((s) => raw.push([s.school, asNum(s.studentNo), s.name, fmtFull(s.createdAt), ...qs.map((q) => +(s.answers || [])[q - 1] || 0)]));
+  // 정렬: 학교 → 명렬표 순서(= 학번 순), 미응시도 제자리에
+  const all = [
+    ...rows.map((r) => ({ school: r.s.school, no: r.s.studentNo, r })),
+    ...missing.map((x) => ({ school: x.link.school, no: x.r.no, miss: x.r })),
+  ].sort((a, b) => (a.school || "").localeCompare(b.school || "", "ko") || String(a.no).localeCompare(String(b.no), "ko", { numeric: true }));
 
-  const sc = [["순위", "학교", "학번", "이름", "정답 수", `점수(${maxScore(e)}점 만점)`, ...(e.areas || []).map((a) => `${a.name}(${a.to - a.from + 1})`), ...qs.map((q) => `${q}번`)]];
-  rows.forEach((r) => sc.push([r.rank, r.s.school, asNum(r.s.studentNo), r.s.name, r.g.correct, r.g.score, ...r.g.areas.map((a) => a.correct), ...r.g.marks]));
+  const raw = [["학교", ...idCols, "이름", ...(hasRoster ? ["상태"] : []), "제출 시각", ...qs]];
+  all.forEach((x) => {
+    if (x.miss) raw.push([x.school, ...rIdVals(x.miss), x.miss.name, "미응시", "", ...qs.map(() => "")]);
+    else { const s = x.r.s; raw.push([s.school, ...idVals(s), s.name, ...(hasRoster ? [stLabel(x.r.m)] : []), s.source === "excel" ? "엑셀 입력" : fmtFull(s.createdAt), ...qs.map((q) => +(s.answers || [])[q - 1] || 0)]); }
+  });
+
+  const sc = [["순위", "학교", ...idCols, "이름", ...(hasRoster ? ["상태"] : []), "정답 수", `점수(${maxScore(e)}점 만점)`, ...(e.areas || []).map((a) => `${a.name}(${a.to - a.from + 1})`), ...qs.map((q) => `${q}번`)]];
+  rows.forEach((r) => sc.push([r.rank, r.s.school, ...idVals(r.s), r.s.name, ...(hasRoster ? [stLabel(r.m)] : []), r.g.correct, r.g.score, ...r.g.areas.map((a) => a.correct), ...r.g.marks]));
+  missing.forEach((x) => sc.push(["", x.link.school, ...rIdVals(x.r), x.r.name, "미응시"]));
 
   const items = itemStats();
-  const qa = [["문항", "영역", "정답", "정답률(%)", ...Array.from({ length: e.nChoices }, (_, i) => `${i + 1}번 선택`)]];
-  items.forEach((it) => qa.push([it.q, it.area, keySet(it.key).join(","), it.rate, ...it.cnt.slice(1)]));
+  const qa = [["문항", "영역", "정답", "정답률(%)", ...Array.from({ length: e.nChoices }, (_, i) => `${i + 1}번 선택`), "무응답"]];
+  items.forEach((it) => qa.push([it.q, it.area, keySet(it.key).join(","), it.rate, ...it.cnt.slice(1), it.cnt[0]]));
 
   const key = [["문항", "영역", "정답"]];
   qs.forEach((q) => key.push([q, areaOf(e, q), keySet(resKey[q - 1]).join(",")]));
 
   const wb = XLSX.utils.book_new();
   const add = (aoa, name, widths) => { const ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = widths; XLSX.utils.book_append_sheet(wb, ws, name); };
-  add(raw, "로우데이터", [{ wch: 20 }, { wch: 10 }, { wch: 9 }, { wch: 19 }, ...qs.map(() => ({ wch: 4 }))]);
-  add(sc, "채점결과", [{ wch: 5 }, { wch: 20 }, { wch: 10 }, { wch: 9 }, { wch: 8 }, { wch: 12 }, ...(e.areas || []).map(() => ({ wch: 12 })), ...qs.map(() => ({ wch: 5 }))]);
+  const idW = idCols.map(() => ({ wch: gcn ? 5 : 10 }));
+  add(raw, "로우데이터", [{ wch: 20 }, ...idW, { wch: 9 }, ...(hasRoster ? [{ wch: 14 }] : []), { wch: 19 }, ...qs.map(() => ({ wch: 4 }))]);
+  add(sc, "채점결과", [{ wch: 5 }, { wch: 20 }, ...idW, { wch: 9 }, ...(hasRoster ? [{ wch: 14 }] : []), { wch: 8 }, { wch: 12 }, ...(e.areas || []).map(() => ({ wch: 12 })), ...qs.map(() => ({ wch: 5 }))]);
   add(qa, "문항분석", [{ wch: 6 }, { wch: 14 }, { wch: 6 }, { wch: 10 }]);
   add(key, "정답표", [{ wch: 6 }, { wch: 14 }, { wch: 6 }]);
   const d = new Date();

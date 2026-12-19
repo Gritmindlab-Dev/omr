@@ -278,3 +278,10 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .qa-tbl td.ch { text-align: center; font-variant-numeric: tabular-nums; }
 .qa-tbl td.ch.k { background: var(--brand-soft); font-weight: 700; color: var(--brand); }
 .qa-low td:first-child { color: var(--danger); font-weight: 700; }
+.id-grid.gcn { grid-template-columns: 1fr 1fr 1fr 2fr; }
+@media (max-width: 480px) { .id-grid.gcn { grid-template-columns: 1fr 1fr 1fr; } .id-grid.gcn .nm { grid-column: 1 / -1; margin-top: 10px; } }
+.m-ok { color: var(--brand-2); font-weight: 700; font-size: 12.5px; }
+.m-bad { color: #b4690e; background: #fff3e0; border-radius: 6px; padding: 1px 6px; font-weight: 700; font-size: 12px; white-space: nowrap; }
+.miss-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.miss-list span { background: #f7f9f9; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font-size: 13px; }
+.miss-list span em { font-style: normal; color: var(--muted); font-size: 12px; margin-right: 4px; }

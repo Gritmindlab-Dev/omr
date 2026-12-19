@@ -36,19 +36,23 @@ service cloud.firestore {
       allow read: if true;
       allow write: if isStaff();
     }
-    // 정답: 로그인한 직원만
+    // 정답·명렬표: 로그인한 직원만
     match /omrKeys/{id} {
+      allow read, write: if isStaff();
+    }
+    match /omrRosters/{id} {
       allow read, write: if isStaff();
     }
     // 제출 답안: 문서 ID = 링크ID__학번 → 같은 학번은 한 번만 만들 수 있음 (덮어쓰기 = 수정 → 학생은 불가)
     //  · 열려 있는 링크에만, 문항 수만큼 1~5 답이 모두 있어야 제출됨
+    //  · 직원은 엑셀로 답안 넣기·응시자 정보 고치기를 위해 직접 만들 수 있음
     match /omrSubs/{id} {
-      allow create: if validSub(id);
+      allow create: if isStaff() || validSub(id);
       allow read, update, delete: if isStaff();
     }
     function validSub(id) {
       let d = request.resource.data;
-      return d.keys().hasOnly(['linkId', 'examId', 'school', 'studentNo', 'name', 'answers', 'createdAt'])
+      return d.keys().hasOnly(['linkId', 'examId', 'school', 'studentNo', 'name', 'answers', 'createdAt', 'grade', 'cls', 'num'])
         && d.linkId is string && d.studentNo is string && d.name is string
         && d.studentNo.size() > 0 && d.studentNo.size() <= 20
         && d.name.size() > 0 && d.name.size() <= 30
