@@ -103,9 +103,9 @@
         <div class="ql">응시자 정보<span class="req">*</span></div>
         <div class="qh">${link.school ? esc(link.school) : ""}</div>
         ${GCN ? `<div class="id-grid gcn">
-          <label class="field"><span>학년</span><input type="text" data-k="g" inputmode="numeric" maxlength="1" autocomplete="off" placeholder="2" value="${esc(info.g)}"></label>
-          <label class="field"><span>반</span><input type="text" data-k="c" inputmode="numeric" maxlength="2" autocomplete="off" placeholder="3" value="${esc(info.c)}"></label>
-          <label class="field"><span>번호</span><input type="text" data-k="n" inputmode="numeric" maxlength="2" autocomplete="off" placeholder="5" value="${esc(info.n)}"></label>
+          <label class="field"><span>학년</span><input type="text" data-k="g" inputmode="numeric" maxlength="1" autocomplete="off" placeholder="" value="${esc(info.g)}"></label>
+          <label class="field"><span>반</span><input type="text" data-k="c" inputmode="numeric" maxlength="2" autocomplete="off" placeholder="" value="${esc(info.c)}"></label>
+          <label class="field"><span>번호</span><input type="text" data-k="n" inputmode="numeric" maxlength="2" autocomplete="off" placeholder="" value="${esc(info.n)}"></label>
           <label class="field nm"><span>이름</span><input type="text" data-k="name" autocomplete="off" placeholder="이름" value="${esc(info.name)}"></label>
         </div>` : `<div class="id-grid">
           <label class="field"><span>학번</span><input type="text" data-k="no" inputmode="numeric" autocomplete="off" placeholder="예: 20231234" value="${esc(info.no)}"></label>
