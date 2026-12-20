@@ -44,28 +44,46 @@
   let answers = new Array(N).fill(0);
   let info = { no: "", g: "", c: "", n: "", name: "" };
   const whoText = (d) => (d.g ? `${d.g}학년 ${d.c}반 ${d.n}번` : d.no) + " · " + d.name;
+  const EDIT = link.allowEdit !== false;   // 마감 전까지 같은 휴대폰에서 답안 고치기 허용
+  let editing = null;                       // 고치는 중인 제출 기록 { shown, id, data }
 
   // 완료 화면
-  function showDone(d, fromDevice) {
+  // rec = { shown, id, data } (예전 형식은 shown 만 저장됨)
+  function showDone(rec, fromDevice, edited) {
+    const d = rec.shown || rec;
+    const canEdit = EDIT && rec.data && rec.data.token;
     app.innerHTML = `
       <div class="form-head"><div class="band"></div><div class="inner done">
         <div class="check">✓</div>
-        <h1>${fromDevice ? "이미 제출했습니다" : "제출이 완료되었습니다"}</h1>
+        <h1>${edited ? "고친 답안이 제출되었습니다" : fromDevice ? "이미 제출했습니다" : "제출이 완료되었습니다"}</h1>
         <p>${esc(title)}</p>
         <div class="done-who">${esc(whoText(d))}</div>
-        <p class="muted small" style="margin-top:14px">제출한 답안은 수정할 수 없습니다.<br>수고하셨습니다!</p>
-        <p style="margin-top:22px"><button class="btn small" id="another">다른 학생 답안 입력하기</button></p>
+        <p class="muted small" style="margin-top:14px">${canEdit ? "잘못 제출했다면 답안 입력이 마감되기 전까지<br><b>이 휴대폰에서</b> 답안을 고쳐 다시 낼 수 있습니다." : "제출한 답안은 수정할 수 없습니다."}<br>수고하셨습니다!</p>
+        <p style="margin-top:22px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+          ${canEdit ? '<button class="btn small primary" id="fix">답안 고치기</button>' : ""}
+          <button class="btn small" id="another">다른 학생 답안 입력하기</button></p>
       </div></div>
       <div class="foot">${company}</div>`;
-    document.getElementById("another").onclick = () => { lsSet(DONE, null); answers = new Array(N).fill(0); info = { no: "", g: "", c: "", n: "", name: "" }; renderForm(); window.scrollTo(0, 0); };
+    document.getElementById("another").onclick = async () => {
+      if (canEdit && !(await ask(`다른 학생 답안을 입력하면 이 휴대폰에서 ${d.name} 학생의 답안은 더 이상 고칠 수 없습니다.\n계속할까요?`, "계속"))) return;
+      lsSet(DONE, null); editing = null; answers = new Array(N).fill(0); info = { no: "", g: "", c: "", n: "", name: "" }; renderForm(); window.scrollTo(0, 0);
+    };
+    if (canEdit) document.getElementById("fix").onclick = async () => {
+      const fresh = await Store.getLink(k).catch(() => null);
+      if (!fresh || !fresh.active || fresh.allowEdit === false) return alertBox("답안 입력이 마감되어 고칠 수 없습니다. 선생님께 문의해주세요.");
+      editing = rec;
+      answers = rec.data.answers.map((x) => +x || 0);
+      info = { no: d.no || "", g: d.g ? String(d.g) : "", c: d.c ? String(d.c) : "", n: d.n ? String(d.n) : "", name: d.name };
+      renderForm(); window.scrollTo(0, 0);
+    };
   }
 
   const done = lsGet(DONE);
-  if (done && done.name) { showDone(done, true); return; }
+  if (done && (done.name || done.shown)) { showDone(done, true); return; }
 
   const draft = lsGet(DRAFT);
   if (draft && Array.isArray(draft.answers) && draft.answers.length === N) { answers = draft.answers.map((x) => +x || 0); info = { ...info, ...(draft.info || {}) }; }
-  const saveDraft = () => lsSet(DRAFT, { answers, info });
+  function saveDraft() { lsSet(DRAFT, { answers, info }); }
 
   // 문항 → 영역 구간
   function sections() {
@@ -91,26 +109,29 @@
 
   function renderForm() {
     const secs = sections();
+    const lock = editing ? 'readonly class="locked"' : "";
     app.innerHTML = `
       <div class="form-head"><div class="band"></div><div class="inner">
         <span class="pill">${N}문항 · ${C}지선다</span>
         <h1>${esc(title)}<br><span class="h1-sub">답안 입력</span></h1>
-        <p>${link.date ? `응시일 ${esc(link.date)}\n` : ""}모든 문항에 답을 입력해야 제출할 수 있습니다.\n한 사람당 한 번만 제출할 수 있고, 제출 후에는 수정할 수 없습니다.</p>
+        <p>${link.date ? `응시일 ${esc(link.date)}\n` : ""}모든 문항에 답을 입력해야 제출할 수 있습니다.\n한 사람당 한 번만 제출할 수 있습니다.${EDIT ? "\n잘못 제출했다면 마감 전까지 같은 휴대폰에서 고칠 수 있습니다." : "\n제출 후에는 수정할 수 없습니다."}</p>
         <div class="req-note">* 표시는 필수 항목입니다.</div>
+        ${editing ? '<div class="edit-note">제출한 답안을 고치는 중입니다. 고친 뒤 <b>다시 제출</b>을 눌러주세요. <a href="#" id="cancelEdit">고치지 않기</a></div>' : ""}
       </div></div>
 
       <div class="q" id="qInfo">
         <div class="ql">응시자 정보<span class="req">*</span></div>
         <div class="qh">${link.school ? esc(link.school) : ""}</div>
         ${GCN ? `<div class="id-grid gcn">
-          <label class="field"><span>학년</span><input type="text" data-k="g" inputmode="numeric" maxlength="1" autocomplete="off" placeholder="" value="${esc(info.g)}"></label>
-          <label class="field"><span>반</span><input type="text" data-k="c" inputmode="numeric" maxlength="2" autocomplete="off" placeholder="" value="${esc(info.c)}"></label>
-          <label class="field"><span>번호</span><input type="text" data-k="n" inputmode="numeric" maxlength="2" autocomplete="off" placeholder="" value="${esc(info.n)}"></label>
+          <label class="field"><span>학년</span><input type="text" data-k="g" ${lock} inputmode="numeric" maxlength="1" autocomplete="off" placeholder="" value="${esc(info.g)}"></label>
+          <label class="field"><span>반</span><input type="text" data-k="c" ${lock} inputmode="numeric" maxlength="2" autocomplete="off" placeholder="" value="${esc(info.c)}"></label>
+          <label class="field"><span>번호</span><input type="text" data-k="n" ${lock} inputmode="numeric" maxlength="2" autocomplete="off" placeholder="" value="${esc(info.n)}"></label>
           <label class="field nm"><span>이름</span><input type="text" data-k="name" autocomplete="off" placeholder="이름" value="${esc(info.name)}"></label>
         </div>` : `<div class="id-grid">
-          <label class="field"><span>학번</span><input type="text" data-k="no" inputmode="numeric" autocomplete="off" placeholder="예: 20231234" value="${esc(info.no)}"></label>
+          <label class="field"><span>학번</span><input type="text" data-k="no" ${lock} inputmode="numeric" autocomplete="off" placeholder="예: 20231234" value="${esc(info.no)}"></label>
           <label class="field"><span>이름</span><input type="text" data-k="name" autocomplete="off" placeholder="이름" value="${esc(info.name)}"></label>
         </div>`}
+        ${editing ? `<div class="qh" style="margin-top:10px">${GCN ? "학년·반·번호" : "학번"}는 고칠 수 없습니다. 다른 학생 답안은 <b>다른 학생 답안 입력하기</b>로 제출해주세요.</div>` : ""}
         <div class="qe" id="infoErr"></div>
       </div>
 
@@ -126,11 +147,11 @@
       <div class="foot">${company}</div>
       <div class="sbar"><div class="sbar-in">
         <div class="prog"><div class="prog-t"><b id="cnt">0</b> / ${N} 입력</div><div class="bar"><i id="pbar"></i></div></div>
-        <button type="button" class="btn primary" id="go">제출</button>
+        <button type="button" class="btn primary" id="go">${editing ? "다시 제출" : "제출"}</button>
       </div></div>`;
 
     document.getElementById("qInfo").addEventListener("input", (e) => {
-      const k = e.target.dataset.k; if (!k) return;
+      const k = e.target.dataset.k; if (!k || e.target.readOnly) return;
       if (k !== "name") e.target.value = e.target.value.replace(/[^0-9]/g, "");
       info[k] = e.target.value; saveDraft();
       document.getElementById("qInfo").classList.remove("err");
@@ -146,6 +167,8 @@
       saveDraft(); updateProg();
     });
     document.getElementById("go").onclick = submit;
+    const ce = document.getElementById("cancelEdit");
+    if (ce) ce.onclick = (e) => { e.preventDefault(); const rec = editing; editing = null; showDone(rec, true); window.scrollTo(0, 0); };
     updateProg();
   }
 
@@ -190,24 +213,30 @@
 
     // 확인 창: 입력한 답 한눈에 보기
     const sum = `<div class="ans-sum">${answers.map((v, i) => `<span><em>${i + 1}</em>${CIRCLE[v]}</span>`).join("")}</div>`;
-    const ok = await ask(`${whoText(shown)}\n\n이대로 제출할까요? 제출 후에는 수정할 수 없습니다.`, "제출하기", false, sum);
+    const ok = await ask(`${whoText(shown)}\n\n${editing ? "고친 답안으로 다시 제출할까요?" : EDIT ? "이대로 제출할까요?" : "이대로 제출할까요? 제출 후에는 수정할 수 없습니다."}`, editing ? "다시 제출하기" : "제출하기", false, sum);
     if (!ok) return;
 
     const btn = document.getElementById("go");
+    const label = editing ? "다시 제출" : "제출";
     btn.disabled = true; btn.textContent = "제출 중…";
     try {
       // 제출 직전 마감 여부 다시 확인
       const fresh = await Store.getLink(k);
-      if (!fresh || !fresh.active) { await alertBox("답안 입력이 마감되었습니다. 선생님께 문의해주세요."); btn.disabled = false; btn.textContent = "제출"; return; }
-      await Store.submit(link, ident, answers);
+      if (!fresh || !fresh.active || (editing && fresh.allowEdit === false)) { await alertBox("답안 입력이 마감되었습니다. 선생님께 문의해주세요."); btn.disabled = false; btn.textContent = label; return; }
+      const wasEdit = !!editing;
+      const r = editing ? await Store.resubmit(link, ident, answers, editing) : await Store.submit(link, ident, answers);
+      const rec = { shown, id: r.id, data: r.data };
+      editing = null;
       lsSet(DRAFT, null);
-      lsSet(DONE, shown);
-      showDone(shown, false);
+      lsSet(DONE, rec);
+      showDone(rec, false, wasEdit);
       window.scrollTo(0, 0);
     } catch (e) {
       console.error(e);
-      btn.disabled = false; btn.textContent = "제출";
-      if (e && e.code === "permission-denied") {
+      btn.disabled = false; btn.textContent = label;
+      if (e && e.code === "permission-denied" && editing) {
+        alertBox("답안을 고칠 수 없습니다.\n답안 입력이 마감되었거나, 바꾼 학년·반·번호로 이미 다른 답안이 제출되어 있습니다. 선생님께 말씀해주세요.", "다시 제출하지 못했습니다");
+      } else if (e && e.code === "permission-denied") {
         const what = GCN ? `${g}학년 ${c}반 ${n}번` : `학번 ${no}`;
         alertBox(`${what}(으)로 이미 제출된 답안이 있습니다.\n잘못 입력했다면 고쳐서 다시 제출하고, 다시 제출해야 한다면 선생님께 말씀해주세요.`, "이미 제출되었습니다");
         document.getElementById("infoErr").textContent = `${what}(으)로 이미 제출된 답안이 있습니다. 다시 확인해주세요.`;

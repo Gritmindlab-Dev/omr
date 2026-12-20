@@ -285,3 +285,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .miss-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .miss-list span { background: #f7f9f9; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font-size: 13px; }
 .miss-list span em { font-style: normal; color: var(--muted); font-size: 12px; margin-right: 4px; }
+.edit-note { margin-top: 14px; padding: 10px 14px; border-radius: 10px; background: #fff4e5; border: 1px solid #f2c98c; color: #8a5208; font-size: 14px; }
+.edit-note a { color: #8a5208; margin-left: 6px; }
+input.locked { background: #f1f4f4 !important; color: #6b7477 !important; }

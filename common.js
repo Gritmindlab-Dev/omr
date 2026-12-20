@@ -28,6 +28,15 @@
   const idMode = (link) => (link && link.idMode) || "gcn";
   const who = (sub) => (sub.grade ? `${sub.grade}-${sub.cls}-${sub.num}` : sub.studentNo);
 
+  function subBody(link, ident, answers) {
+    const data = { linkId: link.id, examId: link.examId, school: link.school || "", name: String(ident.name).trim(), answers };
+    if (ident.grade) {
+      data.grade = +ident.grade; data.cls = +ident.cls; data.num = +ident.num;
+      data.studentNo = gcnNo(ident.grade, ident.cls, ident.num);
+    } else data.studentNo = normNo(ident.studentNo);
+    return data;
+  }
+
   // ---------------- Firebase ----------------
   const cfg = window.FIREBASE_CONFIG || {};
   let db = null, auth = null, ready = null;
@@ -108,20 +117,28 @@
 
     // 제출 (학생): 문서 ID = 링크ID__학번 → 같은 학번은 두 번 만들 수 없음
     // ident = { studentNo, name } 또는 { grade, cls, num, name }
+    // 학생 제출에는 비밀 token 을 넣어 둠 → 같은 휴대폰(이 token 을 가진 기기)만 마감 전까지 답안을 고칠 수 있음
     async submit(link, ident, answers, extra) {
-      const data = { ...(extra || {}), linkId: link.id, examId: link.examId, school: link.school || "", name: String(ident.name).trim(), answers, createdAt: Date.now() };
-      if (ident.grade) {
-        data.grade = +ident.grade; data.cls = +ident.cls; data.num = +ident.num;
-        data.studentNo = gcnNo(ident.grade, ident.cls, ident.num);
-      } else data.studentNo = normNo(ident.studentNo);
+      const data = { ...(extra || {}), ...subBody(link, ident, answers), createdAt: Date.now() };
+      if (!extra) data.token = rid(16);
       const id = `${link.id}__${data.studentNo}`;
       await db.collection("omrSubs").doc(id).set(data);
-      return id;
+      return { id, data };
+    },
+    // 학생이 제출한 답안 고치기 (prev = 처음 제출 때 받은 { id, data })
+    async resubmit(link, ident, answers, prev) {
+      const p = prev.data, cnt = (p.editCount || 0) + 1, now = Date.now();
+      const data = { ...subBody(link, ident, answers), token: p.token, createdAt: p.createdAt, editCount: cnt, editedAt: now, proof: `${p.token}:${cnt}` };
+      const id = `${link.id}__${data.studentNo}`;
+      await db.collection("omrSubs").doc(id).set(data);
+      // 학년·반·번호(학번)를 바꿨으면 예전 제출은 '무효'로 표시
+      if (id !== prev.id) await db.collection("omrSubs").doc(prev.id).set({ ...p, voided: true, editCount: cnt, editedAt: now, proof: `${p.token}:${cnt}` });
+      return { id, data };
     },
     // 제출 목록 실시간 구독 (관리자)
     watchSubs(field, value, cb, onErr) {
       return db.collection("omrSubs").where(field, "==", value).onSnapshot(
-        (snap) => cb(snap.docs.map(withId).sort((a, b) => a.createdAt - b.createdAt)),
+        (snap) => cb(snap.docs.map(withId).filter((s) => !s.voided).sort((a, b) => a.createdAt - b.createdAt)),
         (e) => { console.error(e); onErr && onErr(e); });
     },
     async countSubs(field, value) {

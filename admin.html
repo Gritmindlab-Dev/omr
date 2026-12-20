@@ -372,7 +372,7 @@ function viewLinks() {
           <span class="pill ${l.active ? "" : "off"}">${l.active ? "입력 받는 중" : "마감"}</span>
           <div class="t">${esc(l.school)}</div>
           <div class="meta">${e ? esc(e.title) + ` (${e.qcount}문항)` : '<span style="color:var(--danger)">삭제된 모의고사</span>'}${l.date ? " · 응시일 " + esc(l.date) : ""}</div>
-          <div class="meta">${idMode(l) === "gcn" ? "학년·반·번호 입력" : "학번 입력"} · ${l.rosterCount ? `명렬표 ${l.rosterCount}명` : "명렬표 없음"}</div>
+          <div class="meta">${idMode(l) === "gcn" ? "학년·반·번호 입력" : "학번 입력"} · ${l.rosterCount ? `명렬표 ${l.rosterCount}명` : "명렬표 없음"} · ${l.allowEdit === false ? "답안 고치기 불가" : "마감 전 답안 고치기 가능"}</div>
         </div>
         <div class="acts">
           <button class="btn small primary" data-a="qr" data-id="${l.id}">링크·QR</button>
@@ -430,6 +430,8 @@ async function linkForm(l) {
     </div>
     <div style="margin-bottom:14px"><div class="small muted" style="font-weight:600;margin-bottom:6px">학생이 입력할 정보</div>
       <div class="seg" id="fm"><button data-v="gcn" class="${mode === "gcn" ? "on" : ""}">학년·반·번호 + 이름</button><button data-v="no" class="${mode === "no" ? "on" : ""}">학번 + 이름</button></div></div>
+    <div style="margin-bottom:14px"><div class="small muted" style="font-weight:600;margin-bottom:6px">제출 후 답안 고치기</div>
+      <div class="seg" id="fe2"><button data-v="1">허용 (마감 전까지, 같은 휴대폰만)</button><button data-v="0">허용 안 함</button></div></div>
     <div style="margin-bottom:14px"><div class="small muted" style="font-weight:600;margin-bottom:6px">명렬표</div>
       <div class="seg" id="fu"><button data-v="1">넣기</button><button data-v="0">안 넣기</button></div>
       <span class="small muted" id="fun" style="margin-left:8px"></span></div>
@@ -455,6 +457,10 @@ async function linkForm(l) {
   };
   $("#fu", m).onclick = (ev) => { const v = ev.target.dataset.v; if (v != null) setUse(v === "1"); };
   setUse(useRoster);
+  let allowEdit = l.allowEdit !== false;
+  const setEdit = (v) => { allowEdit = v; $("#fe2", m).querySelectorAll("button").forEach((b) => b.classList.toggle("on", (b.dataset.v === "1") === v)); };
+  $("#fe2", m).onclick = (ev) => { const v = ev.target.dataset.v; if (v != null) setEdit(v === "1"); };
+  setEdit(allowEdit);
   hint(); check();
   $("#fr", m).oninput = check;
   $("#fm", m).onclick = (ev) => { const v = ev.target.dataset.v; if (!v) return; mode = v; $("#fm", m).querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === v)); hint(); check(); };
@@ -471,7 +477,7 @@ async function linkForm(l) {
       const cnt = await Store.countSubs("linkId", l.id);
       if (cnt) return alertBox(`이미 제출된 답안이 ${cnt}건 있어 입력 방식(학년·반·번호 / 학번)은 바꿀 수 없습니다.`);
     }
-    l.idMode = mode; l.rosterCount = parsed.rows.length;
+    l.idMode = mode; l.rosterCount = parsed.rows.length; l.allowEdit = allowEdit;
     $("#fo", m).disabled = true;
     try {
       l.id = await Store.saveLink(l);
@@ -628,7 +634,7 @@ function drawResults() {
         ${rows.map((r) => `<tr><td class="n">${r.rank}</td>${multi ? `<td>${esc(r.s.school)}</td>` : ""}<td>${esc(who(r.s))}</td><td>${esc(r.s.name)}</td>${hasRoster ? `<td>${matchHtml(r.m)}</td>` : ""}
           <td class="n">${r.g.correct} / ${e.qcount}</td><td class="n"><b>${r.g.score}</b></td>
           ${r.g.areas.map((a) => `<td class="n">${a.correct}/${a.total}</td>`).join("")}
-          <td class="small muted">${r.s.source === "excel" ? "엑셀 입력" : fmtTime(r.s.createdAt)}${r.s.editedAt ? " (수정됨)" : ""}</td>
+          <td class="small muted">${r.s.source === "excel" ? "엑셀 입력" : fmtTime(r.s.createdAt)}${r.s.editCount ? ` <span class="m-bad" title="학생이 마감 전에 고쳐서 다시 제출">학생 수정 ${r.s.editCount}회</span>` : r.s.editedAt ? " (관리자 수정)" : ""}</td>
           <td><button class="btn small" data-sub="${r.s.id}">답안 보기</button></td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty">아직 제출된 답안이 없습니다. 학생이 제출하면 여기에 바로 나타납니다.</div>`}
     </div>
