@@ -296,3 +296,29 @@ input.locked { background: #f1f4f4 !important; color: #6b7477 !important; }
 .cls-chips button.on { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 700; }
 .cls-tbl td:first-child, .cls-tbl th { white-space: nowrap; }
 .cls-tbl td:last-child { min-width: 260px; }
+
+/* ===== 관리자 화면: 넓은 화면·가독성 ===== */
+.adm-top .inner, .adm-main { max-width: min(1720px, 96vw); }
+.adm-main { padding-top: 28px; }
+.adm-main .card { padding: 24px 28px; border-radius: 16px; }
+.adm-main .card h2 { font-size: 19px; margin-bottom: 16px; }
+.adm-main .page-title h1 { font-size: 24px; }
+.adm-main .stats { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.adm-main .stat { padding: 16px 20px; }
+.adm-main .stat .k { font-size: 13px; }
+.adm-main .stat .v { font-size: 28px; }
+.adm-main table.tbl { font-size: 15px; }
+.adm-main .tbl th, .adm-main .tbl td { padding: 12px 16px; vertical-align: middle; }
+.adm-main .tbl th { font-size: 14px; color: #39464a; background: #f1f5f4; }
+.adm-main .tbl tbody tr:nth-child(even) td { background: #fafcfb; }
+.adm-main .tbl tbody tr:hover td { background: #eef5f3; }
+.adm-main .tbl-wrap { max-height: 72vh; border-radius: 12px; }
+.adm-main .tbl .btn.small { padding: 6px 12px; }
+.adm-main .cls-tbl td:last-child { min-width: 360px; line-height: 1.6; }
+.adm-main .cls-chips button { font-size: 14px; padding: 7px 14px; }
+.adm-main .s-item { padding: 18px 22px; }
+.adm-main .s-item .t { font-size: 17px; }
+.adm-main .s-item .meta { font-size: 13.5px; }
+.adm-top .tabs button { font-size: 15px; }
+.adm-main .qa-tbl tbody tr td.ch.k { background: var(--brand-soft); }
+.adm-main .cls-tbl tbody tr.cls-row.on td { background: var(--brand-soft); }
