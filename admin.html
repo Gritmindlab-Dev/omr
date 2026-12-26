@@ -459,6 +459,7 @@ async function linkForm(l) {
     $("#fst", m).innerHTML = !t ? '<span class="muted">엑셀에서 복사해 붙여넣거나 파일을 불러오세요.</span>'
       : `<b>${parsed.rows.length}명</b> 인식` + (parsed.bad.length ? ` · <span style="color:var(--danger)">읽지 못한 줄: ${parsed.bad.slice(0, 10).join(", ")}${parsed.bad.length > 10 ? " …" : ""}번째</span>` : "") + (parsed.dup.length ? ` · <span style="color:#b4690e">중복 ${parsed.dup.length}명 제외</span>` : "") +
       (parsed.rows.length ? `<div class="muted" style="margin-top:4px">예: ${parsed.rows.slice(0, 3).map((r) => esc(rosterLabel(r) + " " + r.name)).join(", ")}${parsed.rows.length > 3 ? " …" : ""}</div>` : "") +
+      (mode === "gcn" && parsed.rows.length ? (() => { const m2 = {}; parsed.rows.forEach((r) => { const k = `${r.g}-${r.c}`; m2[k] = (m2[k] || 0) + 1; }); return `<div class="muted" style="margin-top:2px">반별: ${Object.keys(m2).sort(clsSort).map((k) => `${k}반 ${m2[k]}명`).join(" · ")}</div>`; })() : "") +
       (parsed.bad.length && !parsed.rows.length ? `<div style="color:var(--danger);margin-top:4px">${mode === "gcn" ? "학년·반이 없는 명렬표면 위에 학년·반을 입력하거나, '학년 반 번호 이름' 머리행을 붙여주세요." : "학번과 이름 열이 있는지 확인해주세요."}</div>` : "");
   };
   const setUse = (v) => {
@@ -530,6 +531,24 @@ function shareModal(l) {
 //  채점 결과 (실시간)
 // ============================================================
 let resRosters = {};       // 링크ID → 명렬표
+let resClass = "", resSort = "score";   // 반 필터("1-2"), 정렬(score | no)
+const subCls = (s) => (s.grade ? `${s.grade}-${s.cls}` : "");
+const rosCls = (r) => (r.g ? `${r.g}-${r.c}` : "");
+const clsName = (k) => { const [g, c] = k.split("-"); return `${g}학년 ${c}반`; };
+const clsSort = (x, y) => { const [a1, b1] = x.split("-").map(Number), [a2, b2] = y.split("-").map(Number); return a1 - a2 || b1 - b2; };
+// 반별 현황: [{ k, roster, subs: rows, missing: [roster rows], avg, hi, lo }]
+function classStats(info, rows, missing) {
+  const keys = new Set();
+  info.links.forEach((l) => (resRosters[l.id] || []).forEach((r) => rosCls(r) && keys.add(rosCls(r))));
+  rows.forEach((r) => subCls(r.s) && keys.add(subCls(r.s)));
+  return [...keys].sort(clsSort).map((k) => {
+    const rs = rows.filter((r) => subCls(r.s) === k);
+    const roster = info.links.reduce((t, l) => t + (resRosters[l.id] || []).filter((r) => rosCls(r) === k).length, 0);
+    const sc = rs.map((r) => r.g.score);
+    return { k, roster, subs: rs, missing: missing.filter((x) => rosCls(x.r) === k),
+      avg: sc.length ? r1(sc.reduce((t, v) => t + v, 0) / sc.length) : null, hi: sc.length ? Math.max(...sc) : null, lo: sc.length ? Math.min(...sc) : null };
+  });
+}
 
 function selInfo() {
   if (!resSel) return null;
@@ -557,7 +576,7 @@ async function viewResults() {
       <button class="btn primary" id="xl">엑셀 내려받기</button>
     </div></div>
     <div id="res"><div class="empty">불러오는 중…</div></div>`;
-  $("#sel").onchange = (ev) => { resSel = ev.target.value; viewResults(); };
+  $("#sel").onchange = (ev) => { resSel = ev.target.value; resClass = ""; viewResults(); };
   $("#xl").onclick = exportXlsx;
   if ($("#imp")) $("#imp").onclick = () => importModal(info.link);
   if ($("#ros")) $("#ros").onclick = () => linkForm(clone(info.link));
@@ -621,6 +640,15 @@ function drawResults() {
   const areaAvg = (e.areas || []).map((a, ai) => ({ name: a.name, pct: N ? r1(rows.reduce((t, r) => t + r.g.areas[ai].pct, 0) / N) : 0 }));
   const items = itemStats();
   const noKey = resKey.slice(0, e.qcount).filter((k) => !keySet(k).length).length + Math.max(0, e.qcount - resKey.length);
+  const cls = gcn ? classStats(info, rows, missing) : [];
+  const byClass = cls.length > 1;
+  if (resClass && !cls.some((c) => c.k === resClass)) resClass = "";
+  // 반 석차
+  const clsRank = {};
+  cls.forEach((c) => { let rk = 0, prev = null; [...c.subs].sort((x, y) => y.g.score - x.g.score).forEach((r, i) => { if (r.g.score !== prev) { rk = i + 1; prev = r.g.score; } clsRank[r.s.id] = rk; }); });
+  let shown = resClass ? rows.filter((r) => subCls(r.s) === resClass) : rows;
+  if (resSort === "no") shown = [...shown].sort((x, y) => (x.s.school || "").localeCompare(y.s.school || "", "ko") || String(x.s.studentNo).localeCompare(String(y.s.studentNo), "ko", { numeric: true }));
+  const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 
   $("#res").innerHTML = `
     ${noKey ? `<div class="card" style="border-color:#f0c8c3;background:#fff8f7;padding:12px 18px">정답이 입력되지 않은 문항이 ${noKey}개 있어 모두 오답으로 채점됩니다. 모의고사 탭에서 정답을 입력하면 바로 다시 채점됩니다.</div>` : ""}
@@ -632,7 +660,19 @@ function drawResults() {
       ${areaAvg.map((a) => `<div class="stat"><div class="k">${esc(a.name)} 평균 정답률</div><div class="v">${a.pct}<small>%</small></div></div>`).join("")}
     </div>
 
-    ${hasRoster ? `<div class="card">
+    ${byClass ? `<div class="card">
+      <h2>반별 제출 현황 <span class="muted small" style="font-weight:500">· 반을 누르면 그 반 학생만 봅니다</span></h2>
+      <div class="tbl-wrap"><table class="tbl cls-tbl"><thead><tr><th>반</th>${hasRoster ? '<th class="n">명단</th>' : ""}<th class="n">제출</th>${hasRoster ? '<th class="n">미제출</th><th style="min-width:120px">제출률</th>' : ""}<th class="n">평균</th><th class="n">최고</th><th class="n">최저</th>${hasRoster ? "<th>미제출 학생</th>" : ""}</tr></thead><tbody>
+        ${cls.map((c) => `<tr class="cls-row${resClass === c.k ? " on" : ""}" data-cls="${c.k}"><td><b>${clsName(c.k)}</b></td>${hasRoster ? `<td class="n">${c.roster}</td>` : ""}<td class="n">${c.subs.length}</td>
+          ${hasRoster ? `<td class="n">${c.missing.length ? `<b style="color:var(--danger)">${c.missing.length}</b>` : '<span class="mark-o">0</span>'}</td>
+          <td><div class="row" style="flex-wrap:nowrap;gap:8px"><div class="bar grow"><i style="width:${pct(c.subs.length, c.roster)}%"></i></div><span class="small" style="width:38px;text-align:right">${pct(c.subs.length, c.roster)}%</span></div></td>` : ""}
+          <td class="n">${c.avg ?? "-"}</td><td class="n">${c.hi ?? "-"}</td><td class="n">${c.lo ?? "-"}</td>
+          ${hasRoster ? `<td class="small">${c.missing.length ? c.missing.map((x) => `${x.r.n}번 ${esc(x.r.name)}`).join(", ") : '<span class="mark-o">모두 제출</span>'}</td>` : ""}</tr>`).join("")}
+      </tbody></table></div>
+      ${mismatch ? `<p class="small" style="margin:12px 0 0;color:#b4690e">명단과 다른 제출 ${mismatch}건 — 아래 표에서 노란 표시를 확인하세요. 학생이 잘못 입력했다면 '답안 보기'에서 학년·반·번호나 이름을 고칠 수 있습니다.</p>` : ""}
+    </div>` : ""}
+
+    ${hasRoster && !byClass ? `<div class="card">
       <h2>명렬표 대조 <span class="muted small" style="font-weight:500">· 미제출 ${missing.length}명${mismatch ? ` · 명단과 다른 제출 ${mismatch}건` : ""}</span></h2>
       ${missing.length ? `<div class="miss-list">${missing.map((x) => `<span>${multi ? `<em>${esc(x.link.school)}</em>` : ""}<em>${esc(rosterLabel(x.r))}</em>${esc(x.r.name)}</span>`).join("")}</div>` : '<p class="mark-o" style="margin:0">명렬표의 모든 학생이 제출했습니다.</p>'}
       ${mismatch ? `<p class="small" style="margin:12px 0 0;color:#b4690e">명단과 다른 제출은 아래 표에서 노란 표시를 확인하세요. 학생이 잘못 입력했다면 '답안 보기'에서 학년·반·번호나 이름을 고칠 수 있습니다.</p>` : ""}
@@ -640,15 +680,20 @@ function drawResults() {
 
     <div class="card">
       <h2>학생별 점수 <span class="muted small" style="font-weight:500">· 새 제출이 들어오면 자동으로 채점됩니다</span></h2>
-      ${N ? `<div class="tbl-wrap"><table class="tbl"><thead><tr>
-        <th class="n">순위</th>${multi ? "<th>학교</th>" : ""}<th>${gcn ? "학년-반-번호" : "학번"}</th><th>이름</th>${hasRoster ? "<th>명단</th>" : ""}<th class="n">정답 수</th><th class="n">점수</th>
+      ${byClass || N ? `<div class="row" style="justify-content:space-between;margin:-4px 0 12px;gap:10px">
+        ${byClass ? `<div class="cls-chips"><button data-cls="" class="${resClass ? "" : "on"}">전체 ${N}</button>${cls.map((c) => `<button data-cls="${c.k}" class="${resClass === c.k ? "on" : ""}">${c.k.replace("-", "-")}반 ${c.subs.length}</button>`).join("")}</div>` : "<span></span>"}
+        <div class="seg" id="srt"><button data-v="score" class="${resSort === "score" ? "on" : ""}">점수순</button><button data-v="no" class="${resSort === "no" ? "on" : ""}">${gcn ? "반·번호순" : "학번순"}</button></div>
+      </div>` : ""}
+      ${resClass ? `<p class="small" style="margin:-4px 0 10px"><b>${clsName(resClass)}</b> · 제출 ${shown.length}명${(() => { const c = cls.find((x) => x.k === resClass); return c && c.avg != null ? ` · 평균 ${c.avg}점 · 최고 ${c.hi} · 최저 ${c.lo}` : ""; })()}</p>` : ""}
+      ${shown.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr>
+        <th class="n">전체 순위</th>${byClass ? '<th class="n">반 순위</th>' : ""}${multi ? "<th>학교</th>" : ""}<th>${gcn ? "학년-반-번호" : "학번"}</th><th>이름</th>${hasRoster ? "<th>명단</th>" : ""}<th class="n">정답 수</th><th class="n">점수</th>
         ${(e.areas || []).map((a) => `<th class="n">${esc(a.name)}</th>`).join("")}<th>제출</th><th></th></tr></thead><tbody>
-        ${rows.map((r) => `<tr><td class="n">${r.rank}</td>${multi ? `<td>${esc(r.s.school)}</td>` : ""}<td>${esc(who(r.s))}</td><td>${esc(r.s.name)}</td>${hasRoster ? `<td>${matchHtml(r.m)}</td>` : ""}
+        ${shown.map((r) => `<tr><td class="n">${r.rank}</td>${byClass ? `<td class="n">${clsRank[r.s.id] ?? "-"}</td>` : ""}${multi ? `<td>${esc(r.s.school)}</td>` : ""}<td>${esc(who(r.s))}</td><td>${esc(r.s.name)}</td>${hasRoster ? `<td>${matchHtml(r.m)}</td>` : ""}
           <td class="n">${r.g.correct} / ${e.qcount}</td><td class="n"><b>${r.g.score}</b></td>
           ${r.g.areas.map((a) => `<td class="n">${a.correct}/${a.total}</td>`).join("")}
           <td class="small muted">${r.s.source === "excel" ? "엑셀 입력" : fmtTime(r.s.createdAt)}${r.s.editCount ? ` <span class="m-bad" title="학생이 마감 전에 고쳐서 다시 제출">학생 수정 ${r.s.editCount}회</span>` : r.s.editedAt ? " (관리자 수정)" : ""}</td>
           <td><button class="btn small" data-sub="${r.s.id}">답안 보기</button></td></tr>`).join("")}
-      </tbody></table></div>` : `<div class="empty">아직 제출된 답안이 없습니다. 학생이 제출하면 여기에 바로 나타납니다.</div>`}
+      </tbody></table></div>` : `<div class="empty">${resClass ? `${clsName(resClass)}은 아직 제출한 학생이 없습니다.` : "아직 제출된 답안이 없습니다. 학생이 제출하면 여기에 바로 나타납니다."}</div>`}
     </div>
 
     <div class="card">
@@ -665,6 +710,8 @@ function drawResults() {
     ${info.type === "l" ? `<div class="row" style="justify-content:flex-end"><button class="btn small danger" id="wipe">이 학교 제출 답안 모두 삭제</button></div>` : ""}`;
 
   $("#res").querySelectorAll("[data-sub]").forEach((b) => (b.onclick = () => subModal(resSubs.find((s) => s.id === b.dataset.sub))));
+  $("#res").querySelectorAll("[data-cls]").forEach((el) => (el.onclick = () => { resClass = resClass === el.dataset.cls && el.tagName === "TR" ? "" : el.dataset.cls; drawResults(); }));
+  const srt = $("#srt"); if (srt) srt.onclick = (ev) => { const v = ev.target.dataset.v; if (v) { resSort = v; drawResults(); } };
   const w = $("#wipe");
   if (w) w.onclick = async () => {
     if (!N) return toast("삭제할 답안이 없습니다");
@@ -834,6 +881,14 @@ function exportXlsx() {
   const qa = [["문항", "영역", "정답", "정답률(%)", ...Array.from({ length: e.nChoices }, (_, i) => `${i + 1}번 선택`), "무응답"]];
   items.forEach((it) => qa.push([it.q, it.area, keySet(it.key).join(","), it.rate, ...it.cnt.slice(1), it.cnt[0]]));
 
+  const csx = gcn ? classStats(info, rows, missing) : [];
+  const ccol = csx.length > 1;
+  const cRank = {};
+  csx.forEach((c) => { let rk = 0, prev = null; [...c.subs].sort((x, y) => y.g.score - x.g.score).forEach((r, i) => { if (r.g.score !== prev) { rk = i + 1; prev = r.g.score; } cRank[r.s.id] = rk; }); });
+  if (ccol) { sc[0].splice(1, 0, "반 순위"); for (let i = 1; i < sc.length; i++) sc[i].splice(1, 0, rows[i - 1] ? (cRank[rows[i - 1].s.id] ?? "") : ""); }
+  const clsSheet = [["반", ...(hasRoster ? ["명단"] : []), "제출", ...(hasRoster ? ["미제출", "제출률(%)"] : []), "평균", "최고", "최저", ...(hasRoster ? ["미제출 학생"] : [])]];
+  csx.forEach((c) => clsSheet.push([clsName(c.k), ...(hasRoster ? [c.roster] : []), c.subs.length, ...(hasRoster ? [c.missing.length, c.roster ? Math.round((c.subs.length / c.roster) * 100) : 0] : []), c.avg ?? "", c.hi ?? "", c.lo ?? "", ...(hasRoster ? [c.missing.map((x) => `${x.r.n}번 ${x.r.name}`).join(", ")] : [])]));
+
   const key = [["문항", "영역", "정답"]];
   qs.forEach((q) => key.push([q, areaOf(e, q), keySet(resKey[q - 1]).join(",")]));
 
@@ -842,6 +897,7 @@ function exportXlsx() {
   const idW = idCols.map(() => ({ wch: gcn ? 5 : 10 }));
   add(raw, "로우데이터", [{ wch: 20 }, ...idW, { wch: 9 }, ...(hasRoster ? [{ wch: 14 }] : []), { wch: 19 }, ...qs.map(() => ({ wch: 4 }))]);
   add(sc, "채점결과", [{ wch: 5 }, { wch: 20 }, ...idW, { wch: 9 }, ...(hasRoster ? [{ wch: 14 }] : []), { wch: 8 }, { wch: 12 }, ...(e.areas || []).map(() => ({ wch: 12 })), ...qs.map(() => ({ wch: 5 }))]);
+  if (ccol) add(clsSheet, "반별현황", [{ wch: 12 }, { wch: 6 }, { wch: 6 }, { wch: 7 }, { wch: 10 }, { wch: 7 }, { wch: 6 }, { wch: 6 }, { wch: 60 }]);
   add(qa, "문항분석", [{ wch: 6 }, { wch: 14 }, { wch: 6 }, { wch: 10 }]);
   add(key, "정답표", [{ wch: 6 }, { wch: 14 }, { wch: 6 }]);
   const d = new Date();

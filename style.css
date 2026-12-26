@@ -288,3 +288,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .edit-note { margin-top: 14px; padding: 10px 14px; border-radius: 10px; background: #fff4e5; border: 1px solid #f2c98c; color: #8a5208; font-size: 14px; }
 .edit-note a { color: #8a5208; margin-left: 6px; }
 input.locked { background: #f1f4f4 !important; color: #6b7477 !important; }
+.cls-tbl .cls-row { cursor: pointer; }
+.cls-tbl .cls-row:hover td { background: #f4f8f7; }
+.cls-tbl .cls-row.on td { background: var(--brand-soft); }
+.cls-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.cls-chips button { border: 1px solid var(--line); background: #fff; border-radius: 99px; padding: 5px 12px; font-size: 13px; cursor: pointer; color: var(--ink); }
+.cls-chips button.on { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 700; }
