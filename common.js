@@ -226,29 +226,70 @@
   }
 
   // ---------------- 명렬표 ----------------
-  // 엑셀에서 복사한 표 붙여넣기. 학년·반·번호 모드: "학년 반 번호 이름" (4열) / 학번 모드: "학번 이름" (2열)
-  // 학년·반·번호 모드에서 2열(학번 이름)로 넣으면 학번 5자리(20305)를 나눠서 읽음. 머리행은 건너뜀.
-  function parseRoster(text, mode) {
+  // 엑셀에서 복사한 표 붙여넣기 / 파일. 여러 형식을 읽음:
+  //  · 머리행이 있으면 '학년·반·번호·학번·이름(성명)' 열을 찾아 그 열만 읽음 (연번·성별·비고 등 다른 열은 무시)
+  //  · 머리행이 없으면 이름 칸 앞의 숫자 3개를 학년·반·번호로 (학번 5자리 1개도 가능)
+  //  · 반별 명렬표처럼 '번호·이름'만 있으면 위쪽의 "2학년 1반" 같은 제목 줄이나, 입력한 기본 학년·반을 씀
+  function parseRoster(text, mode, defaults) {
     const rows = [], bad = [];
-    String(text || "").split(/\r?\n/).forEach((line, i) => {
+    let dg = parseInt(defaults && defaults.g, 10) || 0, dc = parseInt(defaults && defaults.c, 10) || 0;
+    let col = null;
+    const isNum = (x) => /^\d+$/.test(x);
+    const nameLike = (x) => /^[가-힣a-zA-Z·\s]{2,}$/.test(x) && !/^(남|여|남자|여자|성별|비고|재학|휴학)$/.test(x);
+    const lines = String(text || "").split(/\r?\n/);
+    const tabbed = /\t/.test(text || "");
+    lines.forEach((line, i) => {
       const raw = line.trim(); if (!raw) return;
-      const cells = raw.split(/\t|,|\s+/).map((x) => x.trim()).filter(Boolean);
-      const nums = cells.filter((x) => /^\d+$/.test(x));
-      const name = cells.filter((x) => !/^\d+$/.test(x)).join("");
-      if (!nums.length && /학년|학번|이름|성명|번호/.test(raw)) return; // 머리행
+      const cells = (tabbed && line.includes("\t") ? line.split("\t") : line.trim().split(/,|\s+/)).map((x) => x.trim());
+      const joined = cells.join(" ");
+      // 반 제목 줄: "2학년 1반", "2-1", "2학년 1반 명렬표"
+      const t = joined.match(/(\d)\s*학년\s*(\d{1,2})\s*반/) || (cells.filter(Boolean).length === 1 && joined.match(/^(\d)\s*-\s*(\d{1,2})$/));
+      if (t && !cells.some((x) => /^(이름|성명)$/.test(x))) { dg = +t[1]; dc = +t[2]; return; }
+      const t2 = cells.filter(Boolean).length <= 2 && joined.match(/^(\d{1,2})\s*반(\s*명렬표|\s*명단)?$/);
+      if (t2) { dc = +t2[1]; return; }
+      // 머리행
+      if (cells.some((x) => /^(이름|성명|학생명)$/.test(x))) {
+        const f = (re) => cells.findIndex((x) => re.test(x));
+        col = { g: f(/^학년$/), c: f(/^반$/), n: f(/^(번호|번)$/), no: f(/^(학번|수험번호)$/), name: f(/^(이름|성명|학생명)$/) };
+        return;
+      }
+      let g, c, n, no, name;
+      if (col && line.includes("\t")) {
+        name = (cells[col.name] || "").replace(/\s+/g, "");
+        g = parseInt(cells[col.g], 10); c = parseInt(cells[col.c], 10); n = parseInt(cells[col.n], 10);
+        no = col.no >= 0 ? normNo(cells[col.no]) : "";
+        if (n >= 1000) { no = String(n); n = NaN; }
+      } else if (col) {
+        // 머리행은 있는데 이 줄은 띄어쓰기로 구분된 경우: 숫자 칸 + 나머지를 이름으로
+        const nums = cells.filter(isNum);
+        name = cells.filter((x) => x && !isNum(x) && !/^(남|여|남자|여자|재학|휴학)$/.test(x)).join("");
+        if (nums.length >= 3) [g, c, n] = nums.slice(-3).map(Number);
+        else if (nums.length && nums[nums.length - 1].length >= 4) no = nums[nums.length - 1];
+        else if (nums.length === 2) [c, n] = nums.map(Number);
+        else if (nums.length === 1) n = +nums[0];
+      } else {
+        const ni = cells.findIndex((x) => nameLike(x));
+        if (ni < 0) { if (!/\d/.test(joined)) return; bad.push(i + 1); return; }
+        name = cells[ni].replace(/\s+/g, "");
+        const nums = cells.slice(0, ni).filter(isNum);
+        if (nums.length >= 3) [g, c, n] = nums.slice(-3).map(Number);
+        else if (nums.length >= 1 && nums[nums.length - 1].length >= 4) no = nums[nums.length - 1];
+        else if (nums.length === 2) [c, n] = nums.map(Number);
+        else if (nums.length === 1) n = +nums[0];
+      }
       if (!name) { bad.push(i + 1); return; }
       if (mode === "gcn") {
-        let g, c, n;
-        if (nums.length >= 3) [g, c, n] = nums.slice(0, 3).map(Number);
-        else if (nums.length === 1 && nums[0].length >= 4) { const t = nums[0]; g = +t.slice(0, t.length - 4); c = +t.slice(-4, -2); n = +t.slice(-2); }
+        if (!(g > 0) && no && no.length >= 4) { g = +no.slice(0, -4); c = +no.slice(-4, -2); n = +no.slice(-2); }
+        if (!(g > 0)) g = dg;
+        if (!(c > 0)) c = dc;
         if (!(g > 0 && c > 0 && n > 0)) { bad.push(i + 1); return; }
         rows.push({ g, c, n, name, no: gcnNo(g, c, n) });
       } else {
-        if (!nums.length) { bad.push(i + 1); return; }
-        rows.push({ no: normNo(nums[0]), name });
+        if (!no && g > 0 && c > 0 && n > 0) no = gcnNo(g, c, n);
+        if (!no) { bad.push(i + 1); return; }
+        rows.push({ no: normNo(no), name });
       }
     });
-    // 같은 학번이 두 번 나오면 뒤의 것을 버림
     const seen = new Set(), out = [], dup = [];
     rows.forEach((r) => { if (seen.has(r.no)) dup.push(r.no); else { seen.add(r.no); out.push(r); } });
     out.sort((a, b) => String(a.no).localeCompare(String(b.no), "ko", { numeric: true }));

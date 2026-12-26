@@ -410,9 +410,11 @@ function rosterText(rows) {
   return rows.map((r) => (r.g ? [r.g, r.c, r.n, r.name] : [r.no, r.name]).join("\t")).join("\n");
 }
 // 엑셀·CSV 파일 → 탭으로 구분한 글자 (첫 번째 시트)
-async function fileToText(file) {
+// all=true: 모든 시트를 이어 붙임 (반별 시트 명렬표). 시트 이름이 '2학년 1반'·'2-1'·'1반' 같으면 제목 줄로 넣음
+async function fileToText(file, all) {
   const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
-  return XLSX.utils.sheet_to_csv(wb.Sheets[wb.SheetNames[0]], { FS: "\t", blankrows: false });
+  const names = all ? wb.SheetNames : [wb.SheetNames[0]];
+  return names.map((n) => (names.length > 1 && /학년|반|^\d\s*-\s*\d{1,2}$/.test(n.trim()) ? n.trim() + "\n" : "") + XLSX.utils.sheet_to_csv(wb.Sheets[n], { FS: "\t", blankrows: false })).join("\n");
 }
 
 async function linkForm(l) {
@@ -436,18 +438,28 @@ async function linkForm(l) {
       <div class="seg" id="fu"><button data-v="1">넣기</button><button data-v="0">안 넣기</button></div>
       <span class="small muted" id="fun" style="margin-left:8px"></span></div>
     <div id="rbox">
-    <label class="field"><span><span id="fhint"></span></span>
-      <textarea id="fr" rows="6" style="font-family:ui-monospace,Consolas,monospace;font-size:13px" placeholder="엑셀에서 복사해 붙여넣기">${esc(rosterText(rosterRows))}</textarea></label>
+    <div class="small muted" style="margin:-4px 0 8px;line-height:1.6" id="fhint"></div>
+    <div class="row" style="gap:6px;margin-bottom:8px;flex-wrap:nowrap" id="fdef"><span class="small muted" style="white-space:nowrap">학년·반 열이 없는 반별 명렬표면 →</span>
+      <input type="text" id="fdg" inputmode="numeric" placeholder="학년" style="width:64px"><input type="text" id="fdc" inputmode="numeric" placeholder="반" style="width:64px"></div>
+    <label class="field">
+      <textarea id="fr" rows="7" style="font-family:ui-monospace,Consolas,monospace;font-size:13px" placeholder="엑셀에서 복사해 붙여넣기">${esc(rosterText(rosterRows))}</textarea></label>
     <div class="row" style="margin:-6px 0 16px"><label class="btn small">엑셀 파일 불러오기<input type="file" id="ff" accept=".xlsx,.xls,.csv" hidden></label><span class="small" id="fst"></span></div>
     </div>
     <div class="row" style="justify-content:flex-end"><button class="btn" id="fx">취소</button><button class="btn primary" id="fo">${l.id ? "저장" : "만들기"}</button></div>`, 620);
-  const hint = () => ($("#fhint", m).textContent = mode === "gcn" ? "학년·반·번호·이름 4열 (학번 5자리+이름 2열도 가능)" : "학번·이름 2열");
+  const hint = () => {
+    $("#fhint", m).innerHTML = mode === "gcn"
+      ? "엑셀에서 표를 그대로 복사해 붙여넣거나 파일을 불러오세요. 첫 줄에 <b>학년·반·번호·이름(성명)</b> 머리행이 있으면 연번·성별 같은 다른 열은 무시합니다. 학번 5자리(20305)+이름도 됩니다. 반별로 '2학년 1반' 제목 줄이 있으면 그 반으로 읽습니다."
+      : "엑셀에서 <b>학번·이름(성명)</b> 열을 복사해 붙여넣거나 파일을 불러오세요. 다른 열은 무시합니다.";
+    $("#fdef", m).style.display = mode === "gcn" ? "" : "none";
+  };
   let parsed = { rows: [], bad: [], dup: [] };
   const check = () => {
-    parsed = parseRoster($("#fr", m).value, mode);
+    parsed = parseRoster($("#fr", m).value, mode, { g: $("#fdg", m).value, c: $("#fdc", m).value });
     const t = $("#fr", m).value.trim();
     $("#fst", m).innerHTML = !t ? '<span class="muted">엑셀에서 복사해 붙여넣거나 파일을 불러오세요.</span>'
-      : `<b>${parsed.rows.length}명</b> 인식` + (parsed.bad.length ? ` · <span style="color:var(--danger)">읽지 못한 줄: ${parsed.bad.slice(0, 10).join(", ")}${parsed.bad.length > 10 ? " …" : ""}번째</span>` : "") + (parsed.dup.length ? ` · <span style="color:#b4690e">중복 ${parsed.dup.length}명 제외</span>` : "");
+      : `<b>${parsed.rows.length}명</b> 인식` + (parsed.bad.length ? ` · <span style="color:var(--danger)">읽지 못한 줄: ${parsed.bad.slice(0, 10).join(", ")}${parsed.bad.length > 10 ? " …" : ""}번째</span>` : "") + (parsed.dup.length ? ` · <span style="color:#b4690e">중복 ${parsed.dup.length}명 제외</span>` : "") +
+      (parsed.rows.length ? `<div class="muted" style="margin-top:4px">예: ${parsed.rows.slice(0, 3).map((r) => esc(rosterLabel(r) + " " + r.name)).join(", ")}${parsed.rows.length > 3 ? " …" : ""}</div>` : "") +
+      (parsed.bad.length && !parsed.rows.length ? `<div style="color:var(--danger);margin-top:4px">${mode === "gcn" ? "학년·반이 없는 명렬표면 위에 학년·반을 입력하거나, '학년 반 번호 이름' 머리행을 붙여주세요." : "학번과 이름 열이 있는지 확인해주세요."}</div>` : "");
   };
   const setUse = (v) => {
     useRoster = v;
@@ -462,9 +474,9 @@ async function linkForm(l) {
   $("#fe2", m).onclick = (ev) => { const v = ev.target.dataset.v; if (v != null) setEdit(v === "1"); };
   setEdit(allowEdit);
   hint(); check();
-  $("#fr", m).oninput = check;
+  $("#fr", m).oninput = check; $("#fdg", m).oninput = check; $("#fdc", m).oninput = check;
   $("#fm", m).onclick = (ev) => { const v = ev.target.dataset.v; if (!v) return; mode = v; $("#fm", m).querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === v)); hint(); check(); };
-  $("#ff", m).onchange = async (ev) => { const f = ev.target.files[0]; if (!f) return; try { $("#fr", m).value = await fileToText(f); check(); } catch (e) { alertBox("파일을 읽지 못했습니다.\n" + e.message); } ev.target.value = ""; };
+  $("#ff", m).onchange = async (ev) => { const f = ev.target.files[0]; if (!f) return; try { $("#fr", m).value = await fileToText(f, true); check(); } catch (e) { alertBox("파일을 읽지 못했습니다.\n" + e.message); } ev.target.value = ""; };
   $("#fx", m).onclick = closeModal;
   $("#fs", m).focus();
   $("#fo", m).onclick = async () => {
