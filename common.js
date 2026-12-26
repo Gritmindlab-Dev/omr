@@ -365,7 +365,13 @@
     });
   }
 
-  const examTitle = (link, exam) => [link?.school, exam?.title].filter(Boolean).join(" ");
+  // 모의고사 이름에 이미 학교 이름이 들어 있으면 학교 이름을 또 붙이지 않음
+  const examTitle = (link, exam) => {
+    const sc = (link?.school || "").trim(), t = (exam?.title || "").trim();
+    const sq = (x) => x.replace(/\s+/g, "");
+    if (sc && t && sq(t).includes(sq(sc))) return t;
+    return [sc, t].filter(Boolean).join(" ");
+  };
 
   window.OMR = { CIRCLE, esc, clone, rid, normNo, normName, gcnNo, idMode, who, parseRoster, rosterLabel, matchSub, Store, keySet, keyLabel, parseKeyText, keyToText, grade, maxScore, areaOf, toast, ask, alertBox, examTitle };
 })();
