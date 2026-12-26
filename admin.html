@@ -1179,7 +1179,7 @@ function exportXlsx() {
     <p class="muted small" style="margin:0 0 12px">그릿마인드랩 결과 양식으로 만듭니다: ★응시자 결과분석 · 응시자 시험결과 · 응시자 점수분포 · OMR raw data</p>
     ${classes.length > 1 ? `<label class="field"><span>직렬(반 묶음)로 나누기 — 필요할 때만 (한 줄에 하나, <b>이름: 반</b>)</span>
       <textarea id="xg" rows="3" placeholder="예)&#10;전기직: 1-6, 9-10&#10;기계직: 7-8">${esc(saved)}</textarea></label>
-      <p class="muted small" style="margin:-6px 0 12px">제출이 있는 반: ${esc(classRangeText(classes))}반 · 비워 두면 전체만 만듭니다.</p>` : ""}
+      <p class="muted small" style="margin:-6px 0 12px">제출이 있는 반: ${esc(classRangeText(classes))}반 · 학년을 안 적으면 모든 학년의 그 반이 들어갑니다(학년을 정하려면 <b>전기직: 3학년 1-6</b>) · 비워 두면 전체만 만듭니다.</p>` : ""}
     <div class="row"><button class="btn primary" id="xo">받기</button><button class="btn" id="xc">닫기</button></div>`, 560);
   $("#xc", m).onclick = closeModal;
   $("#xo", m).onclick = async () => {
@@ -1187,9 +1187,10 @@ function exportXlsx() {
     const groups = [];
     for (const line of raw.split("\n").map((t) => t.trim()).filter(Boolean)) {
       const mm = line.match(/^(.+?)\s*[:：]\s*(.+)$/);
-      const cl = parseClassList(mm ? mm[2] : "");
-      if (!mm || !cl.length) return alertBox(`이 줄을 읽지 못했습니다.\n"${line}"\n\n예) 전기직: 1-6, 9-10`);
-      groups.push({ name: mm[1].trim(), classes: cl });
+      const gm = mm ? mm[2].match(/(\d+)\s*학년/) : null;
+      const cl = parseClassList(mm ? mm[2].replace(/\d+\s*학년/, "") : "");
+      if (!mm || !cl.length) return alertBox(`이 줄을 읽지 못했습니다.\n"${line}"\n\n예) 전기직: 1-6, 9-10\n예) 3학년 전기직: 3학년 1-6`);
+      groups.push({ name: mm[1].trim(), classes: cl, grade: gm ? +gm[1] : 0 });
     }
     try { localStorage.setItem(saveKey, raw); } catch (_) {}
     $("#xo", m).disabled = true; $("#xo", m).textContent = "만드는 중…";
@@ -1209,7 +1210,7 @@ async function writeResultBook(info, userGroups) {
   };
   const groups = [{ name: "전체", tag: "전체", list: M.subs, desc: descOf(M.subs) }];
   userGroups.forEach((g) => {
-    const list = M.subs.filter((x) => g.classes.includes(x.cls));
+    const list = M.subs.filter((x) => g.classes.includes(x.cls) && (!g.grade || x.grade === g.grade));
     if (list.length) groups.push({ name: g.name, tag: short(g.name), list, classes: g.classes, desc: descOf(list) });
   });
   groups.forEach((g) => { g.resName = sheetSafe(`응시자 시험결과(${g.tag})`); g.res = buildResultSheet(M, g.list); });
