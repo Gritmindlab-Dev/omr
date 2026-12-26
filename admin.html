@@ -7,7 +7,7 @@
 <meta name="claude:search" content="모의고사 답안 입력 관리자 화면. 모의고사별 문항 수와 정답을 미리 입력하고, 학교별 응시 링크와 QR코드를 만들며, 학생 제출 답안을 실시간으로 채점해 순위, 영역별 점수, 문항별 정답률을 보고 엑셀로 내려받는다.">
 <link rel="stylesheet" href="style.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 </head>
 <body>
 <div class="adm-top"><div class="inner">
@@ -846,6 +846,93 @@ function importModal(link) {
 }
 
 // ---------------- 엑셀 내려받기 ----------------
+// ---------- 그릿마인드랩 결과 양식 (OMR raw data / 응시자 시험결과) ----------
+const XS = (() => {
+  const bd = { style: "thin", color: { rgb: "000000" } };
+  const border = { top: bd, bottom: bd, left: bd, right: bd };
+  const fill = (rgb) => ({ patternType: "solid", fgColor: { rgb } });
+  const base = (sz, b, f, wrap) => ({ font: { name: "맑은 고딕", sz, bold: !!b }, alignment: { horizontal: "center", vertical: "center", wrapText: !!wrap }, border, ...(f ? { fill: fill(f) } : {}) });
+  return { base, BLUE: "DDEBF7", ORANGE: "FCE4D6", YELLOW: "FFF2CC" };
+})();
+function cellOf(v, s) {
+  if (v && typeof v === "object" && v.f) return { t: "n", f: v.f, s };
+  if (typeof v === "number") return { t: "n", v, s };
+  return { t: "s", v: v == null ? "" : String(v), s };
+}
+function sheetFrom(grid, styles, opts = {}) {
+  const ws = {};
+  let maxC = 0;
+  grid.forEach((row, r) => row.forEach((v, c) => {
+    ws[XLSX.utils.encode_cell({ r, c })] = cellOf(v, styles(r, c, v));
+    if (c > maxC) maxC = c;
+  }));
+  ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: grid.length - 1, c: maxC } });
+  if (opts.merges) ws["!merges"] = opts.merges;
+  if (opts.cols) ws["!cols"] = opts.cols;
+  if (opts.rows) ws["!rows"] = opts.rows;
+  return ws;
+}
+// subs: 정렬된 제출 목록, e: 모의고사, key: 정답, multi: 학교 여러 곳
+function buildOmrRaw(subs, e, key, gcn, multi) {
+  const n = e.qcount;
+  const seqCls = {}; const clsSeq = subs.map((s) => { const k = s.school + "|" + (s.grade ? s.grade + "-" + s.cls : ""); seqCls[k] = (seqCls[k] || 0) + 1; return seqCls[k]; });
+  const head = [["전체", "", ...subs.map((_, i) => i + 1)], ["반별", "", ...clsSeq]];
+  if (multi) head.push(["학교", "", ...subs.map((s) => s.school)]);
+  if (gcn) head.push(["학년", "", ...subs.map((s) => s.grade || "")], ["반", "", ...subs.map((s) => s.cls || "")], ["번호", "", ...subs.map((s) => s.num || "")]);
+  else head.push(["학번", "", ...subs.map((s) => (/^\d{1,15}$/.test(s.studentNo) && !s.studentNo.startsWith("0") ? +s.studentNo : s.studentNo))]);
+  head.push(["이름", "", ...subs.map((s) => s.name)]);
+  head[0][1] = "정답";
+  const H = head.length;
+  const body = Array.from({ length: n }, (_, q) => {
+    const k = keySet(key[q]);
+    return [q + 1, k.length === 1 ? k[0] : k.join(","), ...subs.map((s) => +(s.answers || [])[q] || 0)];
+  });
+  const grid = [...head, ...body];
+  const ws = sheetFrom(grid, (r, c) => {
+    if (c === 0) return XS.base(11, true, r < 2 ? XS.YELLOW : r >= H ? XS.ORANGE : null);
+    if (c === 1) return XS.base(11, true, r >= H ? XS.ORANGE : null);
+    if (r < 2) return XS.base(11, true, XS.YELLOW);
+    if (r < H) return XS.base(r === H - 1 ? 10 : 11, true, XS.BLUE, true);
+    return XS.base(11, false, XS.ORANGE);
+  }, { merges: [{ s: { r: 0, c: 1 }, e: { r: H - 1, c: 1 } }], cols: [{ wch: 5 }, { wch: 6 }, ...subs.map(() => ({ wch: 7.5 }))] });
+  return ws;
+}
+function buildResultSheet(subs, e, key, gcn, multi) {
+  const areas = (e.areas || []).length ? e.areas : [{ name: "전체", from: 1, to: e.qcount }];
+  const A = areas.length, pct = e.scoreMode !== "count";
+  const factor = pct ? 100 / e.qcount : 1;
+  const idCols = [...(multi ? ["학교"] : []), ...(gcn ? ["학년", "반", "번호"] : ["학번"]), "이름"];
+  const C0 = 1 + idCols.length;                 // 정답갯수 시작 열
+  const Ct = C0 + A;                            // 총 정답갯수
+  const S0 = Ct + 1, St = S0 + A;               // 점수 열, 총점
+  const R1 = St + 1;                            // 반 석차
+  const L = (c) => XLSX.utils.encode_col(c);
+  const N = subs.length, first = 3, last = 2 + Math.max(N, 1);
+  const hasCls = gcn;
+  const clsCol = gcn ? 1 + (multi ? 1 : 0) + 1 : -1; // '반' 열
+  const r1 = ["순번", ...idCols, "정답갯수", ...Array(A).fill(""), pct ? "백분율 변환점수" : "점수", ...Array(A).fill(""), "석차", ...(hasCls ? [""] : [])];
+  const r2 = ["", ...idCols.map(() => ""), ...areas.map((a) => a.name), "총 정답\n갯수",
+    ...areas.map((a) => `${a.name}\n${Math.round((a.to - a.from + 1) * factor * 10) / 10}점`), pct ? "백분율 \n총점" : "총점", ...(hasCls ? ["반 석차"] : []), "전교\n석차"];
+  const rows = subs.map((s, i) => {
+    const R = i + 3;
+    const g = grade(e, key, s.answers || []);
+    const cnt = (e.areas || []).length ? g.areas.map((x) => x.correct) : [g.correct];
+    const id = [...(multi ? [s.school] : []), ...(gcn ? [s.grade || "", s.cls || "", s.num || ""] : [s.studentNo]), s.name];
+    return [i + 1, ...id, ...cnt, { f: `SUM(${L(C0)}${R}:${L(Ct - 1)}${R})` },
+      ...cnt.map((_, k) => ({ f: factor === 1 ? `${L(C0 + k)}${R}` : `ROUND(${L(C0 + k)}${R}*${Math.round(factor * 10000) / 10000},2)` })),
+      { f: `SUM(${L(S0)}${R}:${L(St - 1)}${R})` },
+      ...(hasCls ? [{ f: `COUNTIFS($${L(clsCol)}$${first}:$${L(clsCol)}$${last},${L(clsCol)}${R},$${L(St)}$${first}:$${L(St)}$${last},">"&${L(St)}${R})+1` }] : []),
+      { f: `RANK(${L(St)}${R},$${L(St)}$${first}:$${L(St)}$${last},0)` }];
+  });
+  const grid = [r1, r2, ...rows];
+  const merges = [{ s: { r: 0, c: 0 }, e: { r: 1, c: 0 } }, ...idCols.map((_, k) => ({ s: { r: 0, c: 1 + k }, e: { r: 1, c: 1 + k } })),
+    { s: { r: 0, c: C0 }, e: { r: 0, c: Ct } }, { s: { r: 0, c: S0 }, e: { r: 0, c: St } }, hasCls ? { s: { r: 0, c: R1 }, e: { r: 0, c: R1 + 1 } } : { s: { r: 0, c: R1 }, e: { r: 1, c: R1 } }];
+  const ws = sheetFrom(grid, (r) => (r < 2 ? XS.base(11, true, XS.BLUE, true) : XS.base(12, false, XS.YELLOW)), {
+    merges, rows: [{ hpt: 20 }, { hpt: 34 }, ...rows.map(() => ({ hpt: 20 }))],
+    cols: [{ wch: 6 }, ...idCols.map((x) => ({ wch: x === "이름" ? 9 : x === "학교" ? 20 : x === "학번" ? 11 : 5 })), ...areas.map(() => ({ wch: 9 })), { wch: 8 }, ...areas.map(() => ({ wch: 10 })), { wch: 9 }, ...(hasCls ? [{ wch: 7 }] : []), { wch: 7 }] });
+  return ws;
+}
+
 function exportXlsx() {
   const info = selInfo();
   if (!info || !resExam) return toast("결과를 먼저 고르세요");
@@ -894,8 +981,14 @@ function exportXlsx() {
 
   const wb = XLSX.utils.book_new();
   const add = (aoa, name, widths) => { const ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = widths; XLSX.utils.book_append_sheet(wb, ws, name); };
+  // 그릿마인드랩 결과 양식: 반·번호순
+  const ordered = [...resSubs].sort((a, b) => (a.school || "").localeCompare(b.school || "", "ko") || String(a.studentNo).localeCompare(String(b.studentNo), "ko", { numeric: true }));
+  if (ordered.length) {
+    XLSX.utils.book_append_sheet(wb, buildOmrRaw(ordered, e, resKey, gcn, info.type === "e"), "OMR raw data");
+    XLSX.utils.book_append_sheet(wb, buildResultSheet(ordered, e, resKey, gcn, info.type === "e"), "응시자 시험결과");
+  }
   const idW = idCols.map(() => ({ wch: gcn ? 5 : 10 }));
-  add(raw, "로우데이터", [{ wch: 20 }, ...idW, { wch: 9 }, ...(hasRoster ? [{ wch: 14 }] : []), { wch: 19 }, ...qs.map(() => ({ wch: 4 }))]);
+  add(raw, "로우데이터(목록형)", [{ wch: 20 }, ...idW, { wch: 9 }, ...(hasRoster ? [{ wch: 14 }] : []), { wch: 19 }, ...qs.map(() => ({ wch: 4 }))]);
   add(sc, "채점결과", [{ wch: 5 }, { wch: 20 }, ...idW, { wch: 9 }, ...(hasRoster ? [{ wch: 14 }] : []), { wch: 8 }, { wch: 12 }, ...(e.areas || []).map(() => ({ wch: 12 })), ...qs.map(() => ({ wch: 5 }))]);
   if (ccol) add(clsSheet, "반별현황", [{ wch: 12 }, { wch: 6 }, { wch: 6 }, { wch: 7 }, { wch: 10 }, { wch: 7 }, { wch: 6 }, { wch: 6 }, { wch: 60 }]);
   add(qa, "문항분석", [{ wch: 6 }, { wch: 14 }, { wch: 6 }, { wch: 10 }]);
