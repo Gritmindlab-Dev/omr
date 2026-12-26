@@ -574,7 +574,7 @@ async function viewResults() {
     <div class="card" style="padding:14px 18px"><div class="row">
       <select id="sel" style="max-width:520px" class="grow">${opts || "<option>학교 링크가 없습니다</option>"}</select>
       ${info && info.type === "l" ? '<button class="btn" id="imp">엑셀로 답안 넣기</button><button class="btn" id="ros">명렬표</button>' : ""}
-      <button class="btn primary" id="xl">엑셀 내려받기</button>
+      <button class="btn primary" id="xl">결과 로우데이터 받기</button>
     </div></div>
     <div id="res"><div class="empty">불러오는 중…</div></div>`;
   $("#sel").onchange = (ev) => { resSel = ev.target.value; resClass = ""; viewResults(); };
@@ -1175,12 +1175,12 @@ function exportXlsx() {
   const saveKey = "omr_groups_" + info.value;
   let saved = ""; try { saved = localStorage.getItem(saveKey) || ""; } catch (_) {}
   const m = openModal(`
-    <h2>엑셀 내려받기</h2>
+    <h2>결과 로우데이터 받기</h2>
     <p class="muted small" style="margin:0 0 12px">그릿마인드랩 결과 양식으로 만듭니다: ★응시자 결과분석 · 응시자 시험결과 · 응시자 점수분포 · OMR raw data</p>
     ${classes.length > 1 ? `<label class="field"><span>직렬(반 묶음)로 나누기 — 필요할 때만 (한 줄에 하나, <b>이름: 반</b>)</span>
       <textarea id="xg" rows="3" placeholder="예)&#10;전기직: 1-6, 9-10&#10;기계직: 7-8">${esc(saved)}</textarea></label>
       <p class="muted small" style="margin:-6px 0 12px">제출이 있는 반: ${esc(classRangeText(classes))}반 · 비워 두면 전체만 만듭니다.</p>` : ""}
-    <div class="row"><button class="btn primary" id="xo">내려받기</button><button class="btn" id="xc">닫기</button></div>`, 560);
+    <div class="row"><button class="btn primary" id="xo">받기</button><button class="btn" id="xc">닫기</button></div>`, 560);
   $("#xc", m).onclick = closeModal;
   $("#xo", m).onclick = async () => {
     const raw = $("#xg", m) ? $("#xg", m).value.trim() : "";
@@ -1194,7 +1194,7 @@ function exportXlsx() {
     try { localStorage.setItem(saveKey, raw); } catch (_) {}
     $("#xo", m).disabled = true; $("#xo", m).textContent = "만드는 중…";
     try { await writeResultBook(info, groups); closeModal(); }
-    catch (err) { console.error(err); alertBox("엑셀을 만들지 못했습니다.\n" + err.message); $("#xo", m).disabled = false; $("#xo", m).textContent = "내려받기"; }
+    catch (err) { console.error(err); alertBox("엑셀을 만들지 못했습니다.\n" + err.message); $("#xo", m).disabled = false; $("#xo", m).textContent = "받기"; }
   };
 }
 
