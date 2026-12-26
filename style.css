@@ -294,3 +294,5 @@ input.locked { background: #f1f4f4 !important; color: #6b7477 !important; }
 .cls-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .cls-chips button { border: 1px solid var(--line); background: #fff; border-radius: 99px; padding: 5px 12px; font-size: 13px; cursor: pointer; color: var(--ink); }
 .cls-chips button.on { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 700; }
+.cls-tbl td:first-child, .cls-tbl th { white-space: nowrap; }
+.cls-tbl td:last-child { min-width: 260px; }
